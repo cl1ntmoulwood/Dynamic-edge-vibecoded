@@ -81,6 +81,17 @@ internal static class Tokens
     public const float BladeHeight = 220f;
     public const float BladeTopOffset = 86f;
 
+    /// <summary>
+    /// Clipboard shelf, expanded. UNMEASURED - no screenshot of this widget ever
+    /// downloaded from the reference post (only frames 1/2/3/6/7 came through; the
+    /// clipboard shelf would have been in a frame that never arrived). Sized to match
+    /// the established scale of the other widgets rather than guessed independently:
+    /// same width as the timer card, taller to hold a short scrollable list plus a
+    /// footer action row. Disclosed as a judgment call, not a measurement.
+    /// </summary>
+    public const float ClipboardWidth = 400f;
+    public const float ClipboardHeight = 320f;
+
     // ---- Idle strip ----------------------------------------------------------
     /// <summary>Default hairline thickness. Exposed as a slider (reference default is 5px).</summary>
     public const float HairlineThickness = 5f;

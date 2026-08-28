@@ -203,6 +203,15 @@ internal static class Win32
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
+    // ---- Clipboard listener ---------------------------------------------------
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool AddClipboardFormatListener(IntPtr hwnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
+
     // ---- lParam helpers ------------------------------------------------------
     public static int GetXLParam(IntPtr lParam) => unchecked((short)(long)lParam);
     public static int GetYLParam(IntPtr lParam) => unchecked((short)((long)lParam >> 16));

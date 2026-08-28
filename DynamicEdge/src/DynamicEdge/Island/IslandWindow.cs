@@ -20,7 +20,8 @@ internal enum IslandState
 internal enum IslandWidget
 {
     Media,
-    Timer
+    Timer,
+    Clipboard
 }
 
 /// <summary>
@@ -388,6 +389,7 @@ internal sealed class IslandWindow : IDisposable
     private static (float w, float h) SizeForWidget(IslandWidget widget) => widget switch
     {
         IslandWidget.Timer => (Tokens.TimerWidth, Tokens.TimerHeight),
+        IslandWidget.Clipboard => (Tokens.ClipboardWidth, Tokens.ClipboardHeight),
         _ => (Tokens.MediaWidth, Tokens.MediaHeight)
     };
 
@@ -402,7 +404,7 @@ internal sealed class IslandWindow : IDisposable
 
     /// <summary>Paging order for the left/right chevrons. Append new widgets here as
     /// they're built (Clipboard shelf is next) rather than in each content window.</summary>
-    private static readonly IslandWidget[] WidgetOrder = { IslandWidget.Media, IslandWidget.Timer };
+    private static readonly IslandWidget[] WidgetOrder = { IslandWidget.Media, IslandWidget.Timer, IslandWidget.Clipboard };
 
     public void NextWidget() => SetWidget(WidgetOrder[(Array.IndexOf(WidgetOrder, _widget) + 1) % WidgetOrder.Length]);
     public void PreviousWidget() => SetWidget(WidgetOrder[(Array.IndexOf(WidgetOrder, _widget) - 1 + WidgetOrder.Length) % WidgetOrder.Length]);

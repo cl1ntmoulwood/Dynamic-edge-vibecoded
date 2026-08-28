@@ -1,4 +1,5 @@
 using System.Windows;
+using DynamicEdge.Clipboard;
 using DynamicEdge.Interop;
 using DynamicEdge.Island;
 using DynamicEdge.Media;
@@ -58,6 +59,19 @@ internal static class Program
 
         var timerWindow = new TimerContentWindow(island);
         new System.Windows.Interop.WindowInteropHelper(timerWindow).EnsureHandle();
+
+        var clipboardHistory = new ClipboardHistoryService();
+        clipboardHistory.Load();
+
+        using var clipboardWatcher = new ClipboardWatcher();
+        // WM_CLIPBOARDUPDATE arrives on this same STA thread's message pump (the listener
+        // window was created on it), so this handler already runs on the UI thread - no
+        // marshalling needed, same as the island's own WM_TIMER handling.
+        clipboardWatcher.ClipboardChanged += clipboardHistory.OnClipboardChanged;
+        clipboardWatcher.Start();
+
+        var clipboardWindow = new ClipboardContentWindow(island, clipboardHistory);
+        new System.Windows.Interop.WindowInteropHelper(clipboardWindow).EnsureHandle();
 
         return app.Run();
     }
