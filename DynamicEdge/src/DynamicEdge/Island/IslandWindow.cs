@@ -400,6 +400,13 @@ internal sealed class IslandWindow : IDisposable
             ApplyState(_state, SpringPreset.Standard);
     }
 
+    /// <summary>Paging order for the left/right chevrons. Append new widgets here as
+    /// they're built (Clipboard shelf is next) rather than in each content window.</summary>
+    private static readonly IslandWidget[] WidgetOrder = { IslandWidget.Media, IslandWidget.Timer };
+
+    public void NextWidget() => SetWidget(WidgetOrder[(Array.IndexOf(WidgetOrder, _widget) + 1) % WidgetOrder.Length]);
+    public void PreviousWidget() => SetWidget(WidgetOrder[(Array.IndexOf(WidgetOrder, _widget) - 1 + WidgetOrder.Length) % WidgetOrder.Length]);
+
     private void ApplyState(IslandState state, SpringPreset preset)
     {
         _state = state;
@@ -583,9 +590,16 @@ internal sealed class IslandWindow : IDisposable
                 return IntPtr.Zero;
 
             case Win32.WM_LBUTTONDOWN:
-                // Phase 1 affordance: click the island to swap widgets so the width /
-                // height / radius morph between two real silhouettes is visible.
-                SetWidget(_widget == IslandWidget.Media ? IslandWidget.Timer : IslandWidget.Media);
+                // Only reachable during Peeking: once a widget is Expanded/Pinned, its
+                // content window (a separate, higher WPF window - see Media/Timer
+                // ContentWindow) sits on top and consumes the click first. A click while
+                // still peeking reads as "I want this open now" - skip the remaining
+                // dwell and commit straight to Expanded rather than waiting it out.
+                if (_state == IslandState.Peeking)
+                {
+                    Win32.KillTimer(_hwnd, TimerPeek);
+                    ApplyState(IslandState.Expanded, SpringPreset.Snappy);
+                }
                 return IntPtr.Zero;
 
             case Win32.WM_TIMER:

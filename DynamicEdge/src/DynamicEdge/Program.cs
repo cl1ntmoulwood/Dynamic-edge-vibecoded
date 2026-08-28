@@ -2,6 +2,7 @@ using System.Windows;
 using DynamicEdge.Interop;
 using DynamicEdge.Island;
 using DynamicEdge.Media;
+using DynamicEdge.Timing;
 
 namespace DynamicEdge;
 
@@ -54,6 +55,9 @@ internal static class Program
         // EnsureDispatcherQueue above), so there is nothing here to await - see the
         // remarks on why Main stays synchronous rather than `static async Task Main`.
         _ = mediaService.InitializeAsync();
+
+        var timerWindow = new TimerContentWindow(island);
+        new System.Windows.Interop.WindowInteropHelper(timerWindow).EnsureHandle();
 
         return app.Run();
     }

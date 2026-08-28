@@ -44,6 +44,11 @@ internal static class Tokens
     /// <summary>Rose. "Support &amp; Sponsor" heart glyph only.</summary>
     public static readonly Color AccentRose = Color.FromArgb(255, 0xFC, 0x5A, 0x7E);
 
+    /// <summary>Not in any reference screenshot (none show an expired timer) - chosen to
+    /// read clearly as "done/overdue" against the near-black surface without clashing
+    /// with the rose/mint/purple already in use.</summary>
+    public static readonly Color AccentDanger = Color.FromArgb(255, 0xFF, 0x6B, 0x5E);
+
     // ---- Island geometry -----------------------------------------------------
     // Fitted from the bottom-left corner arc of the timer card in _3: the leftmost dark
     // pixel per row matches a circular arc of radius ~34px to within a pixel

@@ -1,14 +1,13 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
-using DynamicEdge.Interop;
 using DynamicEdge.Island;
 using DynamicEdge.Theme;
+using static DynamicEdge.Theme.ContentWindowSupport;
 using GsmtcStatus = Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackStatus;
 
 namespace DynamicEdge.Media;
@@ -48,11 +47,13 @@ internal sealed class MediaContentWindow : Window
     private readonly TextBlock _sourceChipText = new() { Foreground = Brush(Tokens.TextPrimary), FontSize = 11 };
     private readonly StackPanel _sessionButtons = new() { Orientation = Orientation.Horizontal };
 
-    private readonly Button _btnPrev = TransportButton("", 30, Tokens.SurfaceRaised, Tokens.TextPrimary);
-    private readonly Button _btnPlayPause = TransportButton("", 40, Tokens.AccentMint, Tokens.TextOnAccent);
-    private readonly Button _btnNext = TransportButton("", 30, Tokens.SurfaceRaised, Tokens.TextPrimary);
-    private readonly Button _btnStop = TransportButton("", 26, Tokens.SurfaceRaised, Tokens.TextPrimary);
-    private readonly Button _btnPin = TransportButton("", 26, Tokens.SurfaceRaised, Tokens.TextSecondary);
+    private readonly Button _btnPrev = IconButton("", 30, Tokens.SurfaceRaised, Tokens.TextPrimary);
+    private readonly Button _btnPlayPause = IconButton("", 40, Tokens.AccentMint, Tokens.TextOnAccent);
+    private readonly Button _btnNext = IconButton("", 30, Tokens.SurfaceRaised, Tokens.TextPrimary);
+    private readonly Button _btnStop = IconButton("", 26, Tokens.SurfaceRaised, Tokens.TextPrimary);
+    private readonly Button _btnPin = IconButton("", 26, Tokens.SurfaceRaised, Tokens.TextSecondary);
+    private readonly Button _chevronLeft = ChevronButton("◂");
+    private readonly Button _chevronRight = ChevronButton("▸");
 
     private readonly Rectangle _scrubTrack = new() { Fill = Brush(Tokens.Track), RadiusX = 2, RadiusY = 2 };
     private readonly Rectangle _scrubFill = new() { Fill = Brush(Tokens.AccentPurple), RadiusX = 2, RadiusY = 2 };
@@ -93,7 +94,7 @@ internal sealed class MediaContentWindow : Window
         BuildLayout();
         Content = _root;
 
-        SourceInitialized += (_, _) => ConfigureNativeStyles();
+        SourceInitialized += (_, _) => ConfigureNoActivate(this);
 
         _media.Changed += OnMediaChanged;
         _island.SettledChanged += OnIslandSettled;
@@ -109,6 +110,9 @@ internal sealed class MediaContentWindow : Window
         _scrubCanvas.MouseLeftButtonDown += ScrubDown;
         _scrubCanvas.MouseMove += ScrubDrag;
         _scrubCanvas.MouseLeftButtonUp += ScrubUp;
+
+        _chevronLeft.Click += (_, _) => _island.PreviousWidget();
+        _chevronRight.Click += (_, _) => _island.NextWidget();
     }
 
     // ------------------------------------------------------------------ layout
@@ -203,92 +207,25 @@ internal sealed class MediaContentWindow : Window
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.Children.Add(transport);
 
-        card.Child = grid;
+        // Chevrons overlay the card's outer edges, vertically centered, independent of
+        // the padded content grid - matching the reference screenshots' outermost `‹ ›`.
+        var overlay = new Grid();
+        overlay.Children.Add(grid);
+        _chevronLeft.HorizontalAlignment = HorizontalAlignment.Left;
+        _chevronLeft.VerticalAlignment = VerticalAlignment.Center;
+        _chevronLeft.Margin = new Thickness(2, 0, 0, 0);
+        _chevronRight.HorizontalAlignment = HorizontalAlignment.Right;
+        _chevronRight.VerticalAlignment = VerticalAlignment.Center;
+        _chevronRight.Margin = new Thickness(0, 0, 2, 0);
+        overlay.Children.Add(_chevronLeft);
+        overlay.Children.Add(_chevronRight);
+
+        card.Child = overlay;
         _root.Children.Add(card);
     }
 
     private static FrameworkElement Spacer() => new Border { Width = 10 };
 
-    private static Button TransportButton(string glyph, double diameter, Windows.UI.Color bg, Windows.UI.Color fg)
-    {
-        var btn = new Button
-        {
-            Width = diameter,
-            Height = diameter,
-            Background = Brush(bg),
-            BorderThickness = new Thickness(0),
-            Content = new TextBlock
-            {
-                Text = glyph, FontFamily = new FontFamily("Segoe MDL2 Assets"),
-                Foreground = Brush(fg), FontSize = diameter * 0.42,
-                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
-            },
-            Focusable = false
-        };
-        btn.Resources.Add(typeof(Button), CircularButtonStyle());
-        btn.Template = CircularButtonTemplate();
-        return btn;
-    }
-
-    // Minimal circular chrome without pulling in a full custom-control library: a
-    // ControlTemplate that draws an Ellipse background instead of the default rectangular
-    // button chrome, so these read as the filled circular icon buttons in the reference.
-    private static ControlTemplate CircularButtonTemplate()
-    {
-        var template = new ControlTemplate(typeof(Button));
-        var factory = new System.Windows.FrameworkElementFactory(typeof(Ellipse));
-        factory.SetBinding(Ellipse.WidthProperty, new System.Windows.Data.Binding("ActualWidth")
-        { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
-        factory.SetBinding(Ellipse.HeightProperty, new System.Windows.Data.Binding("ActualHeight")
-        { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
-        factory.SetBinding(Ellipse.FillProperty, new System.Windows.Data.Binding("Background")
-        { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
-
-        var grid = new System.Windows.FrameworkElementFactory(typeof(Grid));
-        grid.AppendChild(factory);
-        var content = new System.Windows.FrameworkElementFactory(typeof(ContentPresenter));
-        content.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
-        content.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
-        grid.AppendChild(content);
-
-        template.VisualTree = grid;
-        return template;
-    }
-
-    private static Style CircularButtonStyle() => new(typeof(Button));
-
-    // Windows.UI.Color (WinRT, used by Tokens since Windows.UI.Composition needs that
-    // type too) and System.Windows.Media.Color (WPF) have identical shape but no
-    // implicit conversion between them. Every brush in this window is built through this
-    // one conversion point rather than converting ad hoc at each call site.
-    private static SolidColorBrush Brush(Windows.UI.Color c) =>
-        new(System.Windows.Media.Color.FromArgb(c.A, c.R, c.G, c.B));
-
-    // ------------------------------------------------------------ native styles
-
-    private IntPtr _hwnd;
-
-    private void ConfigureNativeStyles()
-    {
-        _hwnd = new WindowInteropHelper(this).Handle;
-
-        long ex = Win32.GetWindowLongPtrW(_hwnd, Win32.GWL_EXSTYLE).ToInt64();
-        ex |= Win32.WS_EX_NOACTIVATE | Win32.WS_EX_TOOLWINDOW;
-        Win32.SetWindowLongPtrW(_hwnd, Win32.GWL_EXSTYLE, new IntPtr(ex));
-
-        var source = HwndSource.FromHwnd(_hwnd);
-        source?.AddHook(WndProcHook);
-    }
-
-    private IntPtr WndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
-    {
-        if ((uint)msg == Win32.WM_MOUSEACTIVATE)
-        {
-            handled = true;
-            return new IntPtr(Win32.MA_NOACTIVATE);
-        }
-        return IntPtr.Zero;
-    }
 
     // ------------------------------------------------------------ island sync
 
