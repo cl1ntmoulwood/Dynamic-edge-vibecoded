@@ -20,6 +20,15 @@ internal static class Tokens
     /// <summary>Inactive slider / progress track.</summary>
     public static readonly Color Track = Color.FromArgb(255, 0x2A, 0x2C, 0x32);
 
+    /// <summary>Top-of-card sheen: a barely-lighter Surface used as the upper stop of a
+    /// vertical gradient fill, so the card reads as a lit glass surface rather than a flat
+    /// cutout - subtle enough not to fight the reference's near-black base.</summary>
+    public static readonly Color SurfaceHighlight = Color.FromArgb(255, 0x1C, 0x1F, 0x26);
+
+    /// <summary>Rim-light stroke, quiescent state: a faint white edge that catches light
+    /// along the card's border without being a visible "outline".</summary>
+    public static readonly Color RimLightBase = Color.FromArgb(28, 0xFF, 0xFF, 0xFF);
+
     // ---- Text ----------------------------------------------------------------
     public static readonly Color TextPrimary = Color.FromArgb(255, 0xF2, 0xF3, 0xF5);
     public static readonly Color TextSecondary = Color.FromArgb(255, 0x8E, 0x8E, 0x93);

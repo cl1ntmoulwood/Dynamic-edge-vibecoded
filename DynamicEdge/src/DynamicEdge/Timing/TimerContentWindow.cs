@@ -308,6 +308,8 @@ internal sealed class TimerContentWindow : Window
 
         ((TextBlock)_btnStartPause.Content).Text = _engine.IsRunning ? "" : "";
         _btnStartPause.IsEnabled = !_engine.IsExpired || !isTimer;
+
+        _island.SetTimerActive(_engine.IsRunning);
     }
 
     private TimeSpan TotalForCurrentPreset() => _engine.TimerDuration;

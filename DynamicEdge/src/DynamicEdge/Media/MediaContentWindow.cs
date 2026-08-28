@@ -57,7 +57,7 @@ internal sealed class MediaContentWindow : Window
 
     private readonly Rectangle _scrubTrack = new() { Fill = Brush(Tokens.Track), RadiusX = 2, RadiusY = 2 };
     private readonly Rectangle _scrubFill = new() { Fill = Brush(Tokens.AccentPurple), RadiusX = 2, RadiusY = 2 };
-    private readonly Ellipse _scrubThumb = new() { Fill = Brush(Tokens.AccentPurple), Width = 12, Height = 12 };
+    private readonly Ellipse _scrubThumb = new() { Fill = Brush(Tokens.AccentPurple), Width = 10, Height = 10 };
     private readonly TextBlock _elapsedText = new() { Foreground = Brush(Tokens.TextSecondary), FontSize = 11, FontFamily = new FontFamily("Consolas") };
     private readonly TextBlock _remainingText = new() { Foreground = Brush(Tokens.TextSecondary), FontSize = 11, FontFamily = new FontFamily("Consolas") };
     private readonly Canvas _scrubCanvas = new();
@@ -132,74 +132,66 @@ internal sealed class MediaContentWindow : Window
             ClipToBounds = true
         };
 
-        var grid = new Grid { Margin = new Thickness(16, 12, 16, 12) };
+        // Two rows only: [art | title/artist | chip+sessions | transport] then a
+        // full-width scrub bar below. The original 5-row vertical stack (chip row, then
+        // art+title in the one flexible Star row, then scrub, then time, then a
+        // separately centered transport row) squeezed art+title into whatever pixels the
+        // four fixed-height rows left over - at MediaHeight=154 that was ~18px for a
+        // 36px-tall art circle plus two lines of text, which is exactly the overlap seen
+        // in production. Putting title and transport on the SAME row also fixes the
+        // dead space either side of a lone centered transport row in a 1013px-wide card:
+        // the reference screenshots show one info+controls row, not a stack of five.
+        var grid = new Grid { Margin = new Thickness(18, 0, 18, 0), VerticalAlignment = VerticalAlignment.Center };
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        // Row 0: source chip + session switcher, right-aligned
-        var topRow = new DockPanel();
-        _sourceChip.Child = _sourceChipText;
-        _sessionButtons.Margin = new Thickness(6, 0, 0, 0);
-        var topRight = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        topRight.Children.Add(_sourceChip);
-        topRight.Children.Add(_sessionButtons);
-        DockPanel.SetDock(topRight, Dock.Right);
-        topRow.Children.Add(topRight);
-        Grid.SetRow(topRow, 0);
-        grid.Children.Add(topRow);
+        // Row 0: art | title/artist (fills remaining width) | chip+sessions | transport
+        var mainRow = new Grid();
+        mainRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });   // art
+        mainRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }); // title/artist
+        mainRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });   // chip + sessions
+        mainRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });   // transport
 
-        // Row 1: art + title/artist
-        var contentRow = new Grid { Margin = new Thickness(0, 8, 0, 0) };
-        contentRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        contentRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-        var artHost = new Grid { Width = 36, Height = 36, ClipToBounds = true };
+        var artHost = new Grid { Width = 36, Height = 36, ClipToBounds = true, VerticalAlignment = VerticalAlignment.Center };
         var artBg = new Ellipse { Width = 36, Height = 36, Fill = Brush(Tokens.SurfaceRaised) };
         artHost.Children.Add(artBg);
         artHost.Children.Add(_art);
         Grid.SetColumn(artHost, 0);
-        contentRow.Children.Add(artHost);
+        mainRow.Children.Add(artHost);
 
-        var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
+        var textStack = new StackPanel
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(12, 0, 12, 0),
+            // Title/artist must not push the card wider than its fixed MediaWidth, and
+            // must not shove the transport cluster off toward the far edge just because
+            // a track name is long - clip to the Star column's own measured width.
+            ClipToBounds = true
+        };
         textStack.Children.Add(_title);
         textStack.Children.Add(_artist);
         Grid.SetColumn(textStack, 1);
-        contentRow.Children.Add(textStack);
+        mainRow.Children.Add(textStack);
 
-        Grid.SetRow(contentRow, 1);
-        grid.Children.Add(contentRow);
+        var chipStack = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 16, 0)
+        };
+        _sourceChip.Child = _sourceChipText;
+        _sessionButtons.Margin = new Thickness(6, 0, 0, 0);
+        chipStack.Children.Add(_sourceChip);
+        chipStack.Children.Add(_sessionButtons);
+        Grid.SetColumn(chipStack, 2);
+        mainRow.Children.Add(chipStack);
 
-        // Row 2: scrub bar
-        _scrubCanvas.Height = 16;
-        _scrubCanvas.Margin = new Thickness(0, 10, 0, 0);
-        _scrubCanvas.Background = System.Windows.Media.Brushes.Transparent; // hit-test area
-        _scrubTrack.Height = 4;
-        _scrubFill.Height = 4;
-        Canvas.SetTop(_scrubTrack, 6);
-        Canvas.SetTop(_scrubFill, 6);
-        Canvas.SetTop(_scrubThumb, 2);
-        _scrubCanvas.Children.Add(_scrubTrack);
-        _scrubCanvas.Children.Add(_scrubFill);
-        _scrubCanvas.Children.Add(_scrubThumb);
-        _scrubCanvas.SizeChanged += (_, _) => _scrubTrack.Width = _scrubCanvas.ActualWidth;
-        Grid.SetRow(_scrubCanvas, 2);
-        grid.Children.Add(_scrubCanvas);
-
-        var timeRow = new Grid { Margin = new Thickness(0, 2, 0, 0) };
-        timeRow.Children.Add(_elapsedText);
-        _remainingText.HorizontalAlignment = HorizontalAlignment.Right;
-        timeRow.Children.Add(_remainingText);
-        Grid.SetRow(timeRow, 2);
-        // time row shares row 2's space visually below the scrub canvas via margin instead
-        // of a dedicated row, to keep the row count simple; give it its own row instead:
-        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        Grid.SetRow(timeRow, 3);
-        grid.Children.Add(timeRow);
-
-        // Row 3 (was declared 4th): transport controls, centered
-        var transport = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0) };
+        var transport = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center
+        };
         transport.Children.Add(_btnPin);
         transport.Children.Add(Spacer());
         transport.Children.Add(_btnPrev);
@@ -209,9 +201,35 @@ internal sealed class MediaContentWindow : Window
         transport.Children.Add(_btnNext);
         transport.Children.Add(Spacer());
         transport.Children.Add(_btnStop);
-        Grid.SetRow(transport, 4);
-        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        grid.Children.Add(transport);
+        Grid.SetColumn(transport, 3);
+        mainRow.Children.Add(transport);
+
+        Grid.SetRow(mainRow, 0);
+        grid.Children.Add(mainRow);
+
+        // Row 1: scrub bar, full width
+        _scrubCanvas.Height = 16;
+        _scrubCanvas.Margin = new Thickness(0, 14, 0, 0);
+        _scrubCanvas.Background = System.Windows.Media.Brushes.Transparent; // hit-test area
+        _scrubTrack.Height = 4;
+        _scrubFill.Height = 4;
+        Canvas.SetTop(_scrubTrack, 6);
+        Canvas.SetTop(_scrubFill, 6);
+        Canvas.SetTop(_scrubThumb, 3);
+        _scrubCanvas.Children.Add(_scrubTrack);
+        _scrubCanvas.Children.Add(_scrubFill);
+        _scrubCanvas.Children.Add(_scrubThumb);
+        _scrubCanvas.SizeChanged += (_, _) => _scrubTrack.Width = _scrubCanvas.ActualWidth;
+        Grid.SetRow(_scrubCanvas, 1);
+        grid.Children.Add(_scrubCanvas);
+
+        // Row 2: elapsed / remaining time, flanking the bar above
+        var timeRow = new Grid { Margin = new Thickness(0, 2, 0, 0) };
+        timeRow.Children.Add(_elapsedText);
+        _remainingText.HorizontalAlignment = HorizontalAlignment.Right;
+        timeRow.Children.Add(_remainingText);
+        Grid.SetRow(timeRow, 2);
+        grid.Children.Add(timeRow);
 
         // Chevrons overlay the card's outer edges, vertically centered, independent of
         // the padded content grid - matching the reference screenshots' outermost `‹ ›`.
@@ -257,7 +275,23 @@ internal sealed class MediaContentWindow : Window
         _ = RefreshAsync();
     }
 
-    private async void OnMediaChanged() => await RefreshAsync();
+    /// <summary>
+    /// Fires on every GSMTC change regardless of whether this window is currently shown -
+    /// unlike RefreshAsync's full repaint, the island's ambient glow (see
+    /// IslandWindow.SetMediaActive) needs to track Playing/Paused even while the widget
+    /// sits Collapsed and this window is Hidden, which is true almost all the time. A
+    /// version of this that only ran while Visible left the collapsed hairline unable to
+    /// ever learn something was playing - caught by starting the app with Spotify already
+    /// playing and watching the hairline never once acknowledge it.
+    /// </summary>
+    private async void OnMediaChanged()
+    {
+        var snap = await _media.SnapshotAsync();
+        _island.SetMediaActive(snap?.PlaybackStatus == GsmtcStatus.Playing);
+
+        if (Visibility == Visibility.Visible)
+            ApplyStatic(snap);
+    }
 
     private async Task RefreshAsync()
     {
@@ -291,6 +325,7 @@ internal sealed class MediaContentWindow : Window
             UpdateScrubVisual(0);
             _elapsedText.Text = "";
             _remainingText.Text = "";
+            _island.SetMediaActive(false);
             return;
         }
 
@@ -302,6 +337,8 @@ internal sealed class MediaContentWindow : Window
         ((TextBlock)_btnPlayPause.Content).Text = snap.PlaybackStatus == GsmtcStatus.Playing ? "" : ""; // pause : play glyphs
         _btnPrev.IsEnabled = snap.CanSkipPrevious;
         _btnNext.IsEnabled = snap.CanSkipNext;
+
+        _island.SetMediaActive(snap.PlaybackStatus == GsmtcStatus.Playing);
 
         _canSeek = snap.CanSeek;
         _scrubFill.Fill = Brush(_canSeek ? Tokens.AccentPurple : Tokens.Track);

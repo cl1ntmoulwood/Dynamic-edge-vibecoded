@@ -103,6 +103,17 @@ internal sealed class IslandWindow : IDisposable
     private ContainerVisual _root = null!;
     private ShapeVisual _shapeHost = null!;
     private CompositionRoundedRectangleGeometry _geometry = null!;
+    private CompositionColorBrush _rimBrush = null!;
+
+    // "Live Activity" ambient glow: while Collapsed, the hairline itself breathes a soft
+    // tint when something is running in the background (media playing, timer counting
+    // down) instead of sitting visually inert - the same idea as iOS's Dynamic Island
+    // glowing for an ongoing background activity even when nothing is being touched.
+    // Deliberately implemented as the STROKE color pulsing, not the fill: the fill stays
+    // the same dark glass surface in every state, so the card's base appearance never
+    // changes just because something happens to be playing.
+    private bool _mediaActive;
+    private bool _timerActive;
 
     private float _dpiScale = 1f;
     private Win32.RECT _monitorBounds;
@@ -354,7 +365,25 @@ internal sealed class IslandWindow : IDisposable
             (Tokens.HairlineThickness + Tokens.TopOverhang) * _dpiScale);
 
         var shape = _compositor.CreateSpriteShape(_geometry);
-        shape.FillBrush = _compositor.CreateColorBrush(Tokens.Surface);
+
+        // Vertical two-stop gradient rather than a flat fill: a barely-lighter top edge
+        // reads as a lit glass surface instead of a flat cutout, at the two-color extreme
+        // that stays legible even on a 5px hairline (a wider gradient band would just
+        // look like banding at that thickness).
+        var fillGradient = _compositor.CreateLinearGradientBrush();
+        fillGradient.StartPoint = new Vector2(0, 0);
+        fillGradient.EndPoint = new Vector2(0, 1);
+        fillGradient.ColorStops.Add(_compositor.CreateColorGradientStop(0f, Tokens.SurfaceHighlight));
+        fillGradient.ColorStops.Add(_compositor.CreateColorGradientStop(1f, Tokens.Surface));
+        shape.FillBrush = fillGradient;
+
+        // Rim light: a hairline stroke that pulses to an accent tint for the ambient
+        // "something is running" glow (see SetMediaActive/SetTimerActive) and otherwise
+        // sits at a faint, quiescent white.
+        _rimBrush = _compositor.CreateColorBrush(Tokens.RimLightBase);
+        shape.StrokeBrush = _rimBrush;
+        shape.StrokeThickness = MathF.Max(1f, 1.25f * _dpiScale);
+
         _shapeHost.Shapes.Add(shape);
 
         StartOffsetExpression();
@@ -412,6 +441,7 @@ internal sealed class IslandWindow : IDisposable
     private void ApplyState(IslandState state, SpringPreset preset)
     {
         _state = state;
+        RefreshAmbientGlow(); // stop pulsing the instant it leaves Collapsed, (re)start it the instant it returns
 
         float w, h, r;
         switch (state)
@@ -481,6 +511,58 @@ internal sealed class IslandWindow : IDisposable
         corner.Period = preset.Period;
         corner.FinalValue = new Vector2(radius);
         _geometry.StartAnimation("CornerRadius", corner);
+    }
+
+    /// <summary>Call whenever the media widget's playback status changes. Only the
+    /// Playing/not-Playing edge matters here, not every snapshot refresh.</summary>
+    public void SetMediaActive(bool isPlaying)
+    {
+        if (_mediaActive == isPlaying) return;
+        _mediaActive = isPlaying;
+        RefreshAmbientGlow();
+    }
+
+    /// <summary>Call whenever the timer/stopwatch engine's running state changes.</summary>
+    public void SetTimerActive(bool isRunning)
+    {
+        if (_timerActive == isRunning) return;
+        _timerActive = isRunning;
+        RefreshAmbientGlow();
+    }
+
+    /// <summary>
+    /// Starts or stops the hairline's breathing rim-light based on (state == Collapsed)
+    /// AND at least one background activity flag. Media takes priority over the timer
+    /// when both are true - there is nowhere for two simultaneous tints to go on a single
+    /// 5px stroke, and playback is the more common of the two long-running activities.
+    /// Pulses only while Collapsed: while Peeking/Expanded/Pinned the real widget content
+    /// already shows this information directly, so a glowing rim behind it would be both
+    /// redundant and, since a content window sits on top then, invisible anyway.
+    /// </summary>
+    private void RefreshAmbientGlow()
+    {
+        Windows.UI.Color? tint = _mediaActive ? Tokens.AccentMint
+            : _timerActive ? Tokens.AccentBlue
+            : null;
+
+        if (tint is { } t && _state == IslandState.Collapsed)
+        {
+            var low = Windows.UI.Color.FromArgb(40, t.R, t.G, t.B);
+            var high = Windows.UI.Color.FromArgb(190, t.R, t.G, t.B);
+
+            var pulse = _compositor.CreateColorKeyFrameAnimation();
+            pulse.InsertKeyFrame(0f, low);
+            pulse.InsertKeyFrame(0.5f, high);
+            pulse.InsertKeyFrame(1f, low);
+            pulse.Duration = TimeSpan.FromMilliseconds(1800);
+            pulse.IterationBehavior = AnimationIterationBehavior.Forever;
+            _rimBrush.StartAnimation("Color", pulse);
+        }
+        else
+        {
+            _rimBrush.StopAnimation("Color");
+            _rimBrush.Color = Tokens.RimLightBase;
+        }
     }
 
     /// <summary>
