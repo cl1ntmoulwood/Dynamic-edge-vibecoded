@@ -1,6 +1,7 @@
 using System.Windows;
 using DynamicEdge.Interop;
 using DynamicEdge.Island;
+using DynamicEdge.Media;
 
 namespace DynamicEdge;
 
@@ -37,6 +38,22 @@ internal static class Program
         System.Diagnostics.Debug.WriteLine(island.BoundHotkeyLabel is { } bound
             ? $"[DynamicEdge] Escape hotkey bound: {bound}"
             : "[DynamicEdge] WARNING: no escape hotkey could be registered - all candidates were already claimed.");
+
+        var mediaService = new MediaSessionService(Windows.System.DispatcherQueue.GetForCurrentThread());
+        var mediaWindow = new MediaContentWindow(mediaService, island);
+
+        // NOT Show(): Show() forces Visibility to Visible immediately, which would flash
+        // the (empty, unpositioned) content window on screen before the island ever
+        // settles. EnsureHandle() creates the underlying HWND - so SourceInitialized runs
+        // and native styles get configured - without displaying anything. OnIslandSettled
+        // is the only thing that flips Visibility to Visible from then on.
+        new System.Windows.Interop.WindowInteropHelper(mediaWindow).EnsureHandle();
+
+        // Fire-and-forget: GSMTC's RequestAsync resolves on its own via the WinRT
+        // DispatcherQueue we already created on this thread (CompositionInterop.
+        // EnsureDispatcherQueue above), so there is nothing here to await - see the
+        // remarks on why Main stays synchronous rather than `static async Task Main`.
+        _ = mediaService.InitializeAsync();
 
         return app.Run();
     }

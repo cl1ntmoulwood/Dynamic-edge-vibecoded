@@ -125,6 +125,55 @@ internal sealed class IslandWindow : IDisposable
     private float _targetRadius;
 
     public IslandState State => _state;
+    public IslandWidget Widget => _widget;
+
+    /// <summary>
+    /// Fires once a transition's spring is expected to have settled at its final state,
+    /// carrying that state and the widget it settled into. Guarded by
+    /// <see cref="_transitionId"/> so a state change that interrupts an in-flight spring
+    /// does not produce a stale, late "settled" callback for the transition it interrupted.
+    ///
+    /// Content (real text/images/buttons, rendered by a separate WPF window - see
+    /// Media/MediaContentWindow.cs) is deliberately NOT kept in sync with the spring
+    /// while it is in flight: Windows.UI.Composition's spring animations do not expose
+    /// their in-flight value synchronously, so tracking the live animated geometry from
+    /// a second window would mean re-deriving the spring's analytic solution independently
+    /// on the UI thread, duplicating the compositor's own math and risking the two
+    /// drifting apart by a frame or two. Instead content is hidden for the ~200-450ms the
+    /// shape takes to move and fades in once this event says it has arrived - a disclosed
+    /// simplification, not an attempt to fake continuous tracking.
+    /// </summary>
+    public event Action<IslandState, IslandWidget>? SettledChanged;
+
+    private static readonly IntPtr TimerSettle = new(5);
+    private int _transitionId;
+
+    /// <summary>The on-screen rectangle (screen coordinates, physical pixels) the settled
+    /// card occupies for <paramref name="widget"/> in <paramref name="state"/> - excludes
+    /// the invisible TopOverhang, since that portion never appears on screen.</summary>
+    public (int X, int Y, int Width, int Height) GetScreenRectFor(IslandState state, IslandWidget widget)
+    {
+        float w, h;
+        switch (state)
+        {
+            case IslandState.Collapsed or IslandState.Hidden:
+                w = Tokens.HairlineWidth; h = state == IslandState.Hidden ? 0f : Tokens.HairlineThickness;
+                break;
+            default:
+                (w, h) = SizeForWidget(widget);
+                break;
+        }
+
+        int wPx = (int)MathF.Round(w * _dpiScale);
+        int hPx = (int)MathF.Round(h * _dpiScale);
+        int x = _monitorBounds.Left + _monitorBounds.Width / 2 - wPx / 2;
+        int y = _monitorBounds.Top;
+        return (x, y, wPx, hPx);
+    }
+
+    /// <summary>DPI scale for the monitor the island currently lives on, so content
+    /// windows can convert their own logical layout consistently.</summary>
+    public float DpiScale => _dpiScale;
 
     public void Show()
     {
@@ -394,7 +443,21 @@ internal sealed class IslandWindow : IDisposable
         _targetRadius = r * _dpiScale;
 
         AnimateTo(_targetWidth, _targetHeight, _targetRadius, preset);
+
+        // Schedule the "settled" notification for whenever this spring should have
+        // finished. _transitionId invalidates any settle timer left over from a
+        // transition this one interrupted.
+        int myTransition = ++_transitionId;
+        Win32.KillTimer(_hwnd, TimerSettle);
+        Win32.SetTimer(_hwnd, TimerSettle, (uint)Math.Max(1, preset.SettleMs), IntPtr.Zero);
+        _pendingSettleTransition = myTransition;
+        _pendingSettleState = state;
+        _pendingSettleWidget = _widget;
     }
+
+    private int _pendingSettleTransition;
+    private IslandState _pendingSettleState;
+    private IslandWidget _pendingSettleWidget;
 
     private void AnimateTo(float width, float height, float radius, SpringPreset preset)
     {
@@ -614,6 +677,14 @@ internal sealed class IslandWindow : IDisposable
             if (_state == IslandState.Peeking)
                 ApplyState(IslandState.Expanded, SpringPreset.Snappy);
         }
+        else if (id == TimerSettle)
+        {
+            Win32.KillTimer(_hwnd, TimerSettle);
+            // Only fire if nothing re-triggered ApplyState since this timer was armed -
+            // otherwise this is a stale notification for a transition that no longer matters.
+            if (_pendingSettleTransition == _transitionId)
+                SettledChanged?.Invoke(_pendingSettleState, _pendingSettleWidget);
+        }
         else if (id == TimerGrace)
         {
             Win32.KillTimer(_hwnd, TimerGrace);
@@ -663,6 +734,7 @@ internal sealed class IslandWindow : IDisposable
             Win32.KillTimer(_hwnd, TimerDwell);
             Win32.KillTimer(_hwnd, TimerPeek);
             Win32.KillTimer(_hwnd, TimerGrace);
+            Win32.KillTimer(_hwnd, TimerSettle);
             Win32.DestroyWindow(_hwnd);
             _hwnd = IntPtr.Zero;
         }
