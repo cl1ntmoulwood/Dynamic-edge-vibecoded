@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+
+    <!-- NOTE: net7.0 because no .NET 8 SDK / targeting pack is installed on this
+         machine (highest is Microsoft.NETCore.App.Ref 7.0.13). Everything used here
+         works identically on net8.0 - install the .NET 8 SDK and change this one
+         line to net8.0-windows10.0.19041.0 when you want LTS. -->
+    <TargetFramework>net7.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <LangVersion>latest</LangVersion>
+
+    <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+
+    <RootNamespace>DynamicEdge</RootNamespace>
+    <AssemblyName>DynamicEdge</AssemblyName>
+
+    <!-- We supply our own Main in Program.cs rather than an App.xaml entry point. -->
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+    <StartupObject>DynamicEdge.Program</StartupObject>
+
+    <!-- PerMonitorV2 DPI awareness + Win10 supportedOS -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+
+    <!-- Overlay runs 24/7; keep the working set honest. -->
+    <TieredPGO>true</TieredPGO>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+  </PropertyGroup>
+
+</Project>
