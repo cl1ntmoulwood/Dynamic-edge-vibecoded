@@ -658,6 +658,27 @@ internal sealed class IslandWindow : IDisposable
         Win32.SetTimer(_hwnd, TimerGrace, InteractionTiming.RetractGraceMs, IntPtr.Zero);
     }
 
+    /// <summary>
+    /// Widgets are only content-window-covered while Expanded/Pinned - exactly the
+    /// states where retract-on-leave matters. Content windows call these on their own
+    /// WPF MouseEnter/MouseLeave.
+    ///
+    /// Found via actually taking a "collapsed" screenshot for the README and getting a
+    /// fully expanded card back instead, with the cursor sitting motionless on the far
+    /// side of the screen for several seconds: once a widget's content window (Media/
+    /// Timer/Clipboard) is shown, it sits topmost, directly over the island's own HWND,
+    /// and receives every subsequent mouse message for that screen region itself. The
+    /// island's own WM_MOUSEMOVE/WM_MOUSELEAVE handlers - OnMouseMove/OnMouseLeave above -
+    /// only ever ran during the brief Collapsed-to-Peeking-to-Expanded window, before any
+    /// content window existed to cover it. Once expanded, the cursor's real enter/leave
+    /// events belong to the content window; the island underneath is never told the
+    /// cursor left and had no way to auto-retract again. Not a cosmetic gap - every
+    /// widget got stuck open indefinitely the first time this was actually exercised.
+    /// </summary>
+    public void NotifyExternalMouseEnter() => Win32.KillTimer(_hwnd, TimerGrace);
+
+    public void NotifyExternalMouseLeave() => OnMouseLeave();
+
     private void OnTimer(IntPtr id)
     {
         // All four timers are Win32 WM_TIMER, so callbacks arrive on the UI thread and

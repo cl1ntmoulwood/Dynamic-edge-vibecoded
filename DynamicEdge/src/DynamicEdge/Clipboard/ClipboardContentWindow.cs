@@ -66,6 +66,12 @@ internal sealed class ClipboardContentWindow : Window
         _chevronLeft.Click += (_, _) => _island.PreviousWidget();
         _chevronRight.Click += (_, _) => _island.NextWidget();
 
+        // See MediaContentWindow's remarks - the island's own retract-on-leave never
+        // fires once a content window is on top of it, so each content window forwards
+        // its own real enter/leave here.
+        MouseEnter += (_, _) => _island.NotifyExternalMouseEnter();
+        MouseLeave += (_, _) => _island.NotifyExternalMouseLeave();
+
         RenderList();
     }
 

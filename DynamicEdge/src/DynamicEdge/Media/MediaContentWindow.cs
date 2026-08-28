@@ -113,6 +113,12 @@ internal sealed class MediaContentWindow : Window
 
         _chevronLeft.Click += (_, _) => _island.PreviousWidget();
         _chevronRight.Click += (_, _) => _island.NextWidget();
+
+        // Retract-on-leave lives on the island, but once this window is visible it sits
+        // on top and receives the real mouse enter/leave for this screen region - see
+        // IslandWindow.NotifyExternalMouseEnter/Leave for why this hookup exists at all.
+        MouseEnter += (_, _) => _island.NotifyExternalMouseEnter();
+        MouseLeave += (_, _) => _island.NotifyExternalMouseLeave();
     }
 
     // ------------------------------------------------------------------ layout
