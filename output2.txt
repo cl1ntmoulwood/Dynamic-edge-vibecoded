@@ -1,0 +1,204 @@
+# DynamicEdge OS-Integration Technical Specification
+
+## 1. System Tray Icon Strategy
+
+### 1.1 Comparison & Recommendation
+
+| Criteria | Strategy A: `System.Windows.Forms.NotifyIcon` (`UseWindowsForms=true`) | Strategy B: Raw Win32 `Shell_NotifyIconW` (Native Interop) |
+| :--- | :--- | :--- |
+| **Dependencies & Bloat** | Requires `UseWindowsForms=true` in `.csproj`. Pulls in `System.Windows.Forms` and `WindowsFormsIntegration` assemblies, increasing memory footprint (~12–18 MB RSS overhead). | Zero external framework dependencies. Uses existing native WPF message pump (`HwndSource`) and direct Win32 API bindings. |
+| **Per-Monitor DPI v2** | Prone to blurriness and scaling bugs across mixed-DPI monitors (e.g., 100% vs 175%). | Pixel-exact scaling via `LoadIconMetric` (`comctl32.dll` v6). Dynamic icon reloading on `WM_DPICHANGED` / `WM_SETTINGCHANGE`. |
+| **Lifecycle & Explorer Recovery** | `TaskbarCreated` handling is inconsistent across Windows builds; can leave ghost icons after process crashes. | Complete manual control over `TaskbarCreated` message registration and cleanup via `NIM_DELETE` on process termination. |
+| **Context Menu & Aesthetics** | Renders WinForms `ContextMenuStrip`, requiring WPF/WinForms context marshalling and custom drawing to match WPF visuals. | Native Win32 Popup Menus (`TrackPopupMenuEx`) or WPF custom popup menu hosted via transparent helper `HWND`. |
+
+**Recommendation: Strategy B (Raw Win32 P/Invoke with `Shell_NotifyIconW`)**
+DynamicEdge already has extensive Win32 interop precedent (`Interop/Win32.cs`). Adding `UseWindowsForms=true` for a single control introduces unnecessary framework assemblies. Direct interop via `Shell_NotifyIconW` and `LoadIconMetric` provides exact DPI awareness and clean lifecycle management in ~50 lines of interop.
+
+### 1.2 Icon Asset & DPI Handling
+- **Asset Path**: `Assets/app.ico` (New embedded resource folder in project).
+- **Multi-Res ICO**: Contains 16x16, 20x20, 24x24, 32x32, 48x48, and 256x256 frames.
+- **DPI Resolution**: Loaded via `LoadIconMetric(hInst, pszName, LIM_SMALL, out hIcon)` from `comctl32.dll` v6. On `WM_DPICHANGED` or `WM_SETTINGCHANGE`, previous `HICON` handles are destroyed with `DestroyIcon` and reloaded for the current DPI metric.
+
+---
+
+## 2. Single-Instance IPC Hand-Off Mechanism
+
+### 2.1 Architectural Decision
+When a second instance is launched while DynamicEdge is already running (or hidden in the tray), the second instance must signal the running instance to unhide and focus before exiting.
+
+**Mechanism**: Named Kernel Mutex (`Local\DynamicEdge.SingleInstance.9F2C41A6`) + Custom Broadcast Message (`RegisterWindowMessage`).
+- **Primary Instance**: Holds Mutex, registers custom message (`DynamicEdge_Restore_Instance_Signal`), and listens in `HwndSource` hook.
+- **Secondary Instance**: Attempts Mutex acquisition. If held, registers the same message name, posts message via `PostMessage(HWND_BROADCAST, msgId, 0, 0)`, and exits immediately (`Shutdown(0)`).
+- **Latency**: < 1ms, zero thread overhead vs background named-pipe servers.
+
+---
+
+## 3. Run at Login Strategy
+
+### 3.1 Comparison & Recommendation
+
+| Criteria | HKCU Run Key (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`) | Task Scheduler (`schtasks` / COM) |
+| :--- | :--- | :--- |
+| **Elevation (`asInvoker`)** | **Supported**: Full write access under standard user context without elevation. | **Complex**: Non-elevated creation under limited user context can fail or trigger UAC prompts. |
+| **Reliability** | Native integration with Task Manager -> Startup apps. | Subject to Task Scheduler service state or fast-startup trigger misses. |
+| **Build / Path Survival** | Pointing value to absolute process path survives single-file `dotnet publish` rebuilds. | Requires task update steps on binary path change. |
+
+**Selected Mechanism**: Registry `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+- **Value Name**: `DynamicEdge`
+- **Value Type**: `REG_SZ`
+- **Value Data**: `"C:\Path\To\DynamicEdge.exe" --autostart`
+- **Executable Resolution**: Uses `Environment.ProcessPath` (guaranteed correct for .NET 7 unpackaged single-file / self-contained output).
+
+---
+
+## 4. Fullscreen / Game Mode Detection & Suppression
+
+### 4.1 Polling & State Machine
+- **API**: `SHQueryUserNotificationState(out QUERY_USER_NOTIFICATION_STATE pquns)` polled via `DispatcherTimer`.
+- **Polling Interval**: 1,000 ms active; 3,000 ms when suppressed (game mode); 5,000 ms when idle/locked.
+- **Suppression States**: `QUNS_RUNNING_D3D_FULL_SCREEN`, `QUNS_BUSY`, `QUNS_PRESENTATION_MODE`, `QUNS_APP` [VERIFY: Win10 19045 behavior].
+- **Debouncing**: State transitions require 2 consecutive identical checks before executing state changes.
+
+### 4.2 DWM & Exclusive Mode Analysis (Windows 10 19045)
+- **Overlay Hiding is MANDATORY (`SW_HIDE`)**: On Win10 19045, DWM Fullscreen Optimizations (FSO) promote Direct3D games to Independent Flip / MPO. Maintaining even a transparent, click-through 1-pixel `WS_EX_TOPMOST` window forces DWM out of DirectFlip into composited mode (adding 1–2 frames latency and micro-stuttering) or causes screen flickering in FSE games.
+- **Suppression Actions**: 
+  1. Hide overlay HWND (`Visibility = Visibility.Hidden`).
+  2. Pause mouse hover-dwell timer.
+  3. Pause `RefreshAmbientGlow` render tick.
+
+---
+
+## 5. Native Toast Notifications Analysis & Strategy
+
+### 5.1 Unpackaged Requirements on Win10 19045
+To display native Action Center toasts from an unpackaged app:
+1. Explicit `SetCurrentProcessExplicitAppUserModelID("DynamicEdge.AppUserModelID")` call on startup.
+2. Start Menu shortcut creation in `%APPDATA%\Microsoft\Windows\Start Menu\Programs` containing `PKEY_AppUserModel_ID` property.
+3. COM Activator registration in Registry (`HKCU\Software\Classes\CLSID\{...}\LocalServer32`) implementing `INotificationActivationCallback`.
+
+### 5.2 Recommendation & Hybrid Strategy
+- **Recommendation**: Adopt a **Hybrid Strategy**. Attempt WinRT `ToastNotification` when AUMID/Shortcut registration is present; fall back deterministically to existing `SystemSounds.Exclamation` + force UI island open if toast creation fails or runs in a portable unpackaged folder without registry write access.
+
+---
+
+## 6. Architecture, Layout & API Signatures
+
+### 6.1 Feature-Folder File Placement
+```
+DynamicEdge/
+├── Interop/
+│   └── Win32.cs                      # Extended P/Invoke signatures (Shell32, User32, Dwmapi)
+├── OSIntegration/
+│   ├── Tray/
+│   │   ├── TrayIconManager.cs        # Shell_NotifyIconW & WndProc hook
+│   │   └── TrayContextMenu.cs        # TrackPopupMenuEx context menu
+│   ├── Startup/
+│   │   └── StartupManager.cs         # HKCU Registry Run key manager
+│   ├── Fullscreen/
+│   │   └── FullscreenSuppressionManager.cs # SHQueryUserNotificationState polling
+│   └── IPC/
+│       └── SingleInstanceService.cs  # Mutex + RegisterWindowMessage IPC
+├── Settings/
+│   ├── SettingsService.cs            # Added RunAtStartup & EnableFullscreenSuppression props
+│   └── SettingsWindow.cs             # Surfaced via Card/Toggle helpers in Position & Docking page
+└── Assets/
+    └── app.ico                       # Multi-resolution icon
+```
+
+### 6.2 Win32 Interop Extensions (`Interop/Win32.cs`)
+```csharp
+using System;
+using System.Runtime.InteropServices;
+
+namespace DynamicEdge.Interop
+{
+    public static partial class Win32
+    {
+        public const uint NIM_ADD = 0x00000000;
+        public const uint NIM_MODIFY = 0x00000001;
+        public const uint NIM_DELETE = 0x00000002;
+        public const uint NIM_SETVERSION = 0x00000004;
+
+        public const uint NIF_MESSAGE = 0x00000001;
+        public const uint NIF_ICON = 0x00000002;
+        public const uint NIF_TIP = 0x00000004;
+        public const uint NOTIFYICON_VERSION_4 = 4;
+
+        public const uint WM_USER = 0x0400;
+        public const uint WM_TRAYICON = WM_USER + 102;
+        public const int LIM_SMALL = 0;
+        public const int HWND_BROADCAST = 0xffff;
+
+        public enum QUERY_USER_NOTIFICATION_STATE
+        {
+            QUNS_NOT_PRESENT = 1,
+            QUNS_BUSY = 2,
+            QUNS_RUNNING_D3D_FULL_SCREEN = 3,
+            QUNS_PRESENTATION_MODE = 4,
+            QUNS_ACCEPTS_NOTIFICATIONS = 5,
+            QUNS_QUIET_TIME = 6,
+            QUNS_APP = 7
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct NOTIFYICONDATA
+        {
+            public uint cbSize;
+            public IntPtr hWnd;
+            public uint uID;
+            public uint uFlags;
+            public uint uCallbackMessage;
+            public IntPtr hIcon;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+            public string szTip;
+            public uint dwState;
+            public uint dwStateMask;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+            public string szInfo;
+            public uint uTimeoutOrVersion;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)]
+            public string szInfoTitle;
+            public uint dwInfoFlags;
+            public Guid guidItem;
+            public IntPtr hBalloonIcon;
+        }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool Shell_NotifyIcon(uint dwMessage, [In] ref NOTIFYICONDATA lpData);
+
+        [DllImport("shell32.dll", ExactSpelling = true)]
+        public static extern int SHQueryUserNotificationState(out QUERY_USER_NOTIFICATION_STATE pquns);
+
+        [DllImport("comctl32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern int LoadIconMetric(IntPtr hinst, IntPtr pszName, int lims, out IntPtr phico);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern uint RegisterWindowMessage(string lpString);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    }
+}
+```
+
+### 6.3 Settings Integration
+- **Properties added to `SettingsService.cs`**:
+  - `bool RunAtLogin` (default: `false`)
+  - `bool SuppressInFullscreen` (default: `true`)
+- **UI Integration in `SettingsWindow.cs`**:
+  - Surfaced under existing **Position & Docking** page using standard custom `Card` and hand-drawn `Toggle` controls:
+    - `Card("Run at Login", "Automatically launch DynamicEdge when signing into Windows", runAtLoginToggle)`
+    - `Card("Fullscreen Suppression", "Hide island and pause glow during fullscreen games or presentations", fullscreenToggle)`
+
+---
+
+## 7. Windows 10 Build 19045 Compatibility Matrix (`[VERIFY]`)
+
+| Feature | Native API / Constant | Win10 19045 Behavior | Verification & Fallback |
+| :--- | :--- | :--- | :--- |
+| **Fullscreen State Query** | `SHQueryUserNotificationState` | Supported natively. Returns `QUNS_RUNNING_D3D_FULL_SCREEN` for Direct3D apps. | `[VERIFY]` Debounce logic handles borderless windowed mode transition smoothly. |
+| **DPI Tray Metric** | `LoadIconMetric` (`comctl32.dll` v6) | Fully supported on 19045. | `[VERIFY]` Requires manifest dependency on comctl32 v6. Fallback to `WM_GETMINMAXINFO` window icon handle if call fails. |
+| **Immersive Dark Mode** | `DWMWA_USE_IMMERSIVE_DARK_MODE` | Attribute ID 20 supported on build 19041+. | `[VERIFY]` Fallback to ID 19 if OS build < 19041. |
+| **Toast AUMID Shortcut** | `IPropertyStore` (`PKEY_AppUserModel_ID`) | Requires Start Menu link for unpackaged toasts. | `[VERIFY]` Fallback to `SystemSounds.Exclamation` + UI force open if shortcut creation fails. |

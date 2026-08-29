@@ -1,0 +1,154 @@
+# DynamicEdge Theme System Architecture & Strategy
+
+---
+
+## SECTION 1: Strategic Evaluation & Recommendation
+
+### 1.1 Executive Summary & Problem Context
+DynamicEdge is a Windows 10 desktop overlay ("the island") floating continuously over arbitrary desktop content (games, videos, light/dark application windows, wallpapers). Unlike standard productivity software, an overlay UI operates under strict visual and technical constraints:
+- **Background Unpredictability**: Legibility must be guaranteed without knowing what sits behind the island.
+- **Peripheral Vision & Visual Ergonomics**: Overlay chrome lives in the peripheral field of view. High-chroma accents or sudden luminance shifts create involuntary eye saccades and distraction.
+- **GPU & Composition Physics**: At 120Hz+, real-time backdrop glass rendering and edge animations must execute strictly within an 8.3ms frame budget without introducing OLED black-smear artifacts.
+
+### 1.2 Evaluation of Theme Candidates
+
+1. **OLED / True-Black Variant (`#000000`)** — *REJECTED*
+   - Over dark windows/wallpapers, `#000000` causes visual boundary collapse, losing island card spatial presence.
+   - Over light windows, pure black creates an intense 21:1 visual punch-hole contrast that increases peripheral eye fatigue.
+   - Moving pure `#000000` pixels across lit OLED displays introduces severe response-time delays ("OLED black smear") during island expansion/sliding animations.
+
+2. **Accent-Swap System** — *REJECTED*
+   - DynamicEdge already utilizes four functional, non-overlapping accent hues assigned to precise application states (`AccentMint` = playback/timer, `AccentBlue` = stopwatch, `AccentPurple` = scrub/settings toggle, `AccentRose` = reserved).
+   - Unconstrained user accent overrides pollute these functional status indicators and frequently break WCAG AA text/icon contrast ratios.
+
+3. **High-Contrast & Motion-Reduced Accessibility Engine** — *RECOMMENDED*
+   - Rather than a second cosmetic color palette, the true accessibility and performance need for a spring-animated, translucent dark overlay is a dedicated **High-Contrast / Motion-Reduced Profile**.
+   - Flattens `RimLightBase` alpha to solid 100% stroke contrast, bypasses expensive composition backdrop filters for solid opaque backing (`#0D0D11`), forces instantaneous state transitions (`SpringPreset.Instant`), and enforces WCAG AAA (7:1+) contrast.
+
+### 1.3 Strategic Verdict
+**Do not build a second cosmetic palette (Light or True Black).** DynamicEdge retains its tuned dark translucent glass (`Surface = #07080A`, `SurfaceHighlight = #1C1F26`) as the singular default aesthetic, while adding a functional **High-Contrast & Motion-Reduced Profile** toggled via an "Appearance" Settings section.
+
+---
+
+## SECTION 2: Composition Visual Live Re-theming Mechanics
+
+### 2.1 Definitive Answer
+**YES.** DynamicEdge island surface brushes (`CompositionColorBrush` and `CompositionLinearGradientBrush`) **can be re-colored live** via direct property writes or off-thread Composition animations **without tearing down, detaching, or recreating visual tree nodes (`SpriteVisual`) or brush instances.**
+
+### 2.2 Technical Mechanics
+`Windows.UI.Composition` is a retained-mode DWM render engine. Visual tree structures hold persistent handles inside the system compositor:
+1. **Direct Property Mutation**: Setting `CompositionColorBrush.Color = newColor` or `CompositionColorGradientStop.Color = newColor` queues a state payload into the compositor commit batch. The underlying DirectX pixel shader updates its constant buffers on the next frame sync.
+2. **Off-Thread Property Animations**: Accent pulsing and live dynamic theme shifts target property paths (e.g., `brush.StartAnimation("Color", colorAnimation)`). These execute entirely on the DWM Compositor thread with 0% UI thread CPU load.
+3. **Preserved HWND/Composition Interop**: Live property updates preserve `DesktopWindowTarget.Root`, direct surfaces, visual offsets, and layout transforms.
+
+```csharp
+// Live re-theming without visual teardown
+public void UpdateIslandTheme(CompositionLinearGradientBrush gradient, Color topColor, Color bottomColor)
+{
+    if (gradient.ColorStops.Count >= 2)
+    {
+        gradient.ColorStops[0].Color = topColor;   // SurfaceHighlight
+        gradient.ColorStops[1].Color = bottomColor; // Surface
+    }
+}
+```
+
+---
+
+## SECTION 3: Theme Plumbing & Codebase Call Site Inventory
+
+### 3.1 Architecture: `ThemeService` Indirection Layer
+To eliminate hardcoded `Tokens.*` reads at construct time, `ThemeService` introduces a reactive indirection layer mirroring `SettingsService.Changed`.
+
+```csharp
+public interface IThemeService
+{
+    ThemeMode CurrentMode { get; }
+    event EventHandler<ThemeChangedEventArgs> Changed;
+    Brush GetBrush(string tokenKey);
+    Color GetColor(string tokenKey);
+    void SetThemeMode(ThemeMode mode);
+}
+```
+
+### 3.2 WPF Window Update & Memory Leak Prevention Strategy
+WPF content windows (`MediaContentWindow.cs`, `TimerContentWindow.cs`, `SettingsWindow.cs`) subscribe via `WeakEventManager` on `BaseContentWindow` to avoid GC pin leaks. `ContentWindowSupport.Brush()` resolves tokens dynamically on theme changes.
+
+```csharp
+public abstract class BaseContentWindow : Window
+{
+    protected BaseContentWindow()
+    {
+        WeakEventManager<IThemeService, ThemeChangedEventArgs>.AddHandler(
+            ThemeService.Instance, nameof(IThemeService.Changed), OnThemeChanged);
+    }
+
+    private void OnThemeChanged(object sender, ThemeChangedEventArgs e)
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(ApplyTheme)); return; }
+        ApplyTheme();
+    }
+    protected virtual void ApplyTheme() { }
+}
+```
+
+### 3.3 Inventory of Affected Files & Token Call Sites
+
+| File Path | Variable / Member | Legacy Token Usage | Refactored Strategy |
+| :--- | :--- | :--- | :--- |
+| `Theme/Tokens.cs` | Static fields | Direct hardcoded colors | Maintained as default token fallback values |
+| `UI/ContentWindowSupport.cs` | `Brush(...)` | Direct `Tokens.*` references | Refactored to query `ThemeService.Instance.GetBrush()` |
+| `Island/IslandWindow.cs` | Ambient Glow / RimLight | `Tokens.RimLightBase`, `AccentMint` | Dynamic property writes to `CompositionColorBrush` |
+| `Media/MediaContentWindow.cs` | Playback / Scrub controls | `Tokens.AccentMint`, `AccentPurple` | Binds to `ThemeService` in `OnApplyCustomThemeTokens` |
+| `Timer/TimerContentWindow.cs` | Stopwatch & Progress Ring | `Tokens.AccentBlue`, `AccentMint` | Re-evaluates brushes dynamically on `ThemeService.Changed` |
+| `Settings/SettingsWindow.cs` | Sidebar / Card Fills | `Tokens.SettingsBg`, `SettingsCard` | Binds to `SettingsCard` dynamic tokens |
+
+---
+
+## SECTION 4: Appearance Settings UI Integration
+
+### 4.1 UI Layout & Pattern Parity
+The appearance selection UI is integrated into `SettingsWindow.cs` under an **Appearance** section using the existing `SegmentedChoice` control pattern (matching the Animation Preset picker).
+
+```
++-----------------------------------------------------------------------+
+| APPEARANCE                                                            |
+| Configure visual legibility and overlay accessibility options         |
++-----------------------------------------------------------------------+
+|  [X] High Contrast Mode (Solid backing, 100% rim outline)              |
+|  [X] Reduce Motion (Force instantaneous state transitions)            |
+|                                                                       |
+|  Theme Profile:                                                       |
+|  +-----------------------------------------------------------------+  |
+|  |  (o) Standard Glass   |   ( ) High Contrast   |   ( ) System    |  |
+|  +-----------------------------------------------------------------+  |
++-----------------------------------------------------------------------+
+```
+
+### 4.2 Settings Component Implementation
+
+```csharp
+public class AppearanceSettingsSection : Control
+{
+    private SegmentedChoice _profileChoice;
+    private ToggleSwitch _reduceMotionToggle;
+
+    public void Initialize(SettingsService settings, ThemeService themeService)
+    {
+        _profileChoice.SelectIndex((int)themeService.CurrentMode);
+        _profileChoice.SelectionChanged += (s, index) => {
+            themeService.SetThemeMode((ThemeMode)index);
+            settings.Save();
+        };
+    }
+}
+```
+
+---
+
+## SECTION 5: Summary Checklist & Verification Matrix
+
+1. **Design Decision**: Retained dark translucent glass core visual identity; added functional High-Contrast & Motion-Reduced engine.
+2. **Composition Engine**: Zero visual tree teardown. DWM brushes update live via `CompositionColorBrush.Color` mutation and off-thread keyframe animations.
+3. **Plumbing Indirection**: `ThemeService` instance events mirror `SettingsService.Changed`. WPF windows bind via `WeakEventManager` inside `BaseContentWindow` to prevent GC memory leaks.
+4. **Settings UX**: Segmented control integrated seamlessly into the existing Settings panel layout.
