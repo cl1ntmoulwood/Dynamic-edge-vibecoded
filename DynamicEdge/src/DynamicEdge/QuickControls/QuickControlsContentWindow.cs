@@ -29,6 +29,8 @@ internal sealed class QuickControlsContentWindow : Window
     private Action _refreshWifiPill = () => { };
     private Action _refreshBluetoothPill = () => { };
     private Action _refreshAirplanePill = () => { };
+    private Action _refreshBrightnessSlider = () => { };
+    private Action _refreshVolumeSlider = () => { };
 
     private readonly Grid _root = new();
     private readonly Button _chevronLeft = ChevronButton("◂");
@@ -54,7 +56,16 @@ internal sealed class QuickControlsContentWindow : Window
 
         SourceInitialized += (_, _) => ConfigureNoActivate(this);
         _island.SettledChanged += OnIslandSettled;
-        _poll.Tick += async (_, _) => await RefreshRadiosAsync();
+        _poll.Tick += async (_, _) =>
+        {
+            await RefreshRadiosAsync();
+            // Volume/brightness can change from OUTSIDE this widget while it sits open
+            // (the Media widget's own mute button, a laptop's hardware brightness keys,
+            // Windows' own volume flyout) - keep the sliders honest rather than only
+            // updating them in response to dragging this specific control.
+            _refreshBrightnessSlider();
+            _refreshVolumeSlider();
+        };
 
         _chevronLeft.Click += (_, _) => _island.PreviousWidget();
         _chevronRight.Click += (_, _) => _island.NextWidget();
@@ -114,10 +125,12 @@ internal sealed class QuickControlsContentWindow : Window
         brightnessStack.Children.Add(new TextBlock { Text = "Brightness", FontSize = 11, Foreground = Brush(Tokens.TextSecondary), Margin = new Thickness(0, 0, 0, 4) });
         if (BrightnessControl.IsAvailable)
         {
-            brightnessStack.Children.Add(NumericSlider(220, 0, 100,
+            var (element, refresh) = NumericSliderWithRefresh(220, 0, 100,
                 () => BrightnessControl.GetBrightnessPercent() ?? 0,
                 v => BrightnessControl.SetBrightnessPercent((int)v),
-                Tokens.AccentMint, v => $"{v:0}%"));
+                Tokens.AccentMint, v => $"{v:0}%");
+            brightnessStack.Children.Add(element);
+            _refreshBrightnessSlider = refresh;
         }
         else
         {
@@ -130,10 +143,12 @@ internal sealed class QuickControlsContentWindow : Window
         volumeStack.Children.Add(new TextBlock { Text = "Volume", FontSize = 11, Foreground = Brush(Tokens.TextSecondary), Margin = new Thickness(0, 0, 0, 4) });
         if (_volume.IsAvailable)
         {
-            volumeStack.Children.Add(NumericSlider(220, 0, 100,
+            var (element, refresh) = NumericSliderWithRefresh(220, 0, 100,
                 () => _volume.GetVolumeScalar() * 100,
                 v => _volume.SetVolumeScalar((float)(v / 100.0)),
-                Tokens.AccentPurple, v => $"{v:0}%"));
+                Tokens.AccentPurple, v => $"{v:0}%");
+            volumeStack.Children.Add(element);
+            _refreshVolumeSlider = refresh;
         }
         else
         {

@@ -180,7 +180,12 @@ internal static class ContentWindowSupport
     /// scrub bar, the Settings window's sliders, and the Timer progress bar, promoted
     /// here so QuickControls' brightness/volume sliders don't re-implement it a third
     /// time.</summary>
-    public static FrameworkElement NumericSlider(double width, double min, double max, Func<double> getter, Action<double> setter, Windows.UI.Color fillColor, Func<double, string>? format = null)
+    /// <summary>Returns the slider element plus a Refresh action - needed for values
+    /// that can change from OUTSIDE this control (system volume changed via the Media
+    /// widget's own mute button or Windows' own volume flyout; brightness changed via
+    /// a laptop's hardware keys), so a caller with a poll timer can keep the displayed
+    /// position honest without waiting for the user to touch this specific slider.</summary>
+    public static (FrameworkElement Element, Action Refresh) NumericSliderWithRefresh(double width, double min, double max, Func<double> getter, Action<double> setter, Windows.UI.Color fillColor, Func<double, string>? format = null)
     {
         const double height = 16;
         var canvas = new Canvas { Width = width, Height = height, Background = System.Windows.Media.Brushes.Transparent };
@@ -222,12 +227,12 @@ internal static class ContentWindowSupport
 
         Render();
 
-        if (readout is null) return canvas;
+        if (readout is null) return (canvas, Render);
 
         var row = new StackPanel { Orientation = Orientation.Horizontal };
         row.Children.Add(canvas);
         row.Children.Add(new Border { Width = 10 });
         row.Children.Add(readout);
-        return row;
+        return (row, Render);
     }
 }
