@@ -22,6 +22,7 @@ internal sealed class TimerContentWindow : Window
     };
 
     private readonly IslandWindow _island;
+    private readonly Action _openSettings;
     private readonly TimerEngine _engine = new();
     private readonly DispatcherTimer _redrawTick;
     private DispatcherTimer? _completionTimer;
@@ -45,14 +46,17 @@ internal sealed class TimerContentWindow : Window
     private readonly Button _btnStartPause = IconButton("", 40, Tokens.AccentMint, Tokens.TextOnAccent);
     private readonly Button _btnReset = IconButton("", 30, Tokens.SurfaceRaised, Tokens.TextPrimary);
     private readonly Button _btnLap = IconButton("", 30, Tokens.SurfaceRaised, Tokens.TextPrimary);
+    private readonly Button _btnPin = IconButton("", 26, Tokens.SurfaceRaised, Tokens.TextSecondary);
+    private readonly Button _btnSettings = IconButton("", 26, Tokens.SurfaceRaised, Tokens.TextSecondary);
     private readonly StackPanel _lapList = new();
 
     private readonly Button _chevronLeft = ChevronButton("◂");
     private readonly Button _chevronRight = ChevronButton("▸");
 
-    public TimerContentWindow(IslandWindow island)
+    public TimerContentWindow(IslandWindow island, Action openSettings)
     {
         _island = island;
+        _openSettings = openSettings;
 
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
@@ -84,6 +88,8 @@ internal sealed class TimerContentWindow : Window
         _btnStartPause.Click += (_, _) => ToggleStartPause();
         _btnReset.Click += (_, _) => { _engine.Reset(); ArmOrDisarmCompletionTimer(); Redraw(); };
         _btnLap.Click += (_, _) => { _engine.Lap(); RenderLaps(); };
+        _btnPin.Click += (_, _) => _island.TogglePin();
+        _btnSettings.Click += (_, _) => _openSettings();
         _chevronLeft.Click += (_, _) => _island.PreviousWidget();
         _chevronRight.Click += (_, _) => _island.NextWidget();
 
@@ -92,6 +98,7 @@ internal sealed class TimerContentWindow : Window
         // its own real enter/leave here.
         MouseEnter += (_, _) => _island.NotifyExternalMouseEnter();
         MouseLeave += (_, _) => _island.NotifyExternalMouseLeave();
+        MouseWheel += (_, e) => { if (e.Delta < 0) _island.NextWidget(); else _island.PreviousWidget(); };
 
         _engine.TimerCompleted += OnTimerCompleted;
 
@@ -155,11 +162,15 @@ internal sealed class TimerContentWindow : Window
         content.Children.Add(_lapList);
 
         var controls = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
+        controls.Children.Add(_btnPin);
+        controls.Children.Add(new Border { Width = 12 });
         controls.Children.Add(_btnReset);
         controls.Children.Add(new Border { Width = 12 });
         controls.Children.Add(_btnStartPause);
         controls.Children.Add(new Border { Width = 12 });
         controls.Children.Add(_btnLap);
+        controls.Children.Add(new Border { Width = 12 });
+        controls.Children.Add(_btnSettings);
         content.Children.Add(controls);
 
         var overlay = new Grid();
@@ -197,6 +208,9 @@ internal sealed class TimerContentWindow : Window
         Top = y;
         Width = w / _island.DpiScale;
         Height = h / _island.DpiScale;
+
+        _btnPin.Background = Brush(_island.IsPinned ? Tokens.AccentPurple : Tokens.SurfaceRaised);
+        ((TextBlock)_btnPin.Content).Foreground = Brush(_island.IsPinned ? Tokens.TextOnAccent : Tokens.TextSecondary);
 
         Visibility = Visibility.Visible;
         _redrawTick.Start();
@@ -308,6 +322,8 @@ internal sealed class TimerContentWindow : Window
 
         ((TextBlock)_btnStartPause.Content).Text = _engine.IsRunning ? "" : "";
         _btnStartPause.IsEnabled = !_engine.IsExpired || !isTimer;
+
+        _island.SetTimerActive(_engine.IsRunning);
     }
 
     private TimeSpan TotalForCurrentPreset() => _engine.TimerDuration;

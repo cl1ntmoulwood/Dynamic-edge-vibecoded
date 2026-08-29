@@ -20,6 +20,24 @@ internal static class Tokens
     /// <summary>Inactive slider / progress track.</summary>
     public static readonly Color Track = Color.FromArgb(255, 0x2A, 0x2C, 0x32);
 
+    /// <summary>Top-of-card sheen: a barely-lighter Surface used as the upper stop of a
+    /// vertical gradient fill, so the card reads as a lit glass surface rather than a flat
+    /// cutout - subtle enough not to fight the reference's near-black base.</summary>
+    public static readonly Color SurfaceHighlight = Color.FromArgb(255, 0x1C, 0x1F, 0x26);
+
+    /// <summary>Rim-light stroke, quiescent state: a faint white edge that catches light
+    /// along the card's border without being a visible "outline".</summary>
+    public static readonly Color RimLightBase = Color.FromArgb(28, 0xFF, 0xFF, 0xFF);
+
+    // ---- Settings window -------------------------------------------------------
+    // A separate, ordinary titled WPF window rather than the borderless island overlay,
+    // so it gets its own slightly lighter dark palette rather than reusing the island's
+    // near-black Surface - distinguishing "the floating HUD" from "a normal settings
+    // dialog" the way the reference screenshots do.
+    public static readonly Color SettingsBg = Color.FromArgb(255, 0x1A, 0x1A, 0x1A);
+    public static readonly Color SettingsCard = Color.FromArgb(255, 0x20, 0x20, 0x20);
+    public static readonly Color SettingsSidebar = Color.FromArgb(255, 0x16, 0x16, 0x16);
+
     // ---- Text ----------------------------------------------------------------
     public static readonly Color TextPrimary = Color.FromArgb(255, 0xF2, 0xF3, 0xF5);
     public static readonly Color TextSecondary = Color.FromArgb(255, 0x8E, 0x8E, 0x93);
@@ -48,6 +66,11 @@ internal static class Tokens
     /// read clearly as "done/overdue" against the near-black surface without clashing
     /// with the rose/mint/purple already in use.</summary>
     public static readonly Color AccentDanger = Color.FromArgb(255, 0xFF, 0x6B, 0x5E);
+
+    /// <summary>Dark red-tinted button surface for Stop - the GIF shows Stop as a
+    /// visually distinct maroon-tinted circle rather than the same neutral gray as
+    /// Prev/Next, matching AccentDanger's hue at low intensity against Surface.</summary>
+    public static readonly Color SurfaceDanger = Color.FromArgb(255, 0x2E, 0x16, 0x15);
 
     // ---- Island geometry -----------------------------------------------------
     // Fitted from the bottom-left corner arc of the timer card in _3: the leftmost dark
@@ -91,6 +114,22 @@ internal static class Tokens
     /// </summary>
     public const float ClipboardWidth = 400f;
     public const float ClipboardHeight = 320f;
+
+    /// <summary>Quick-launch slots and Battery telemetry, added from the reference
+    /// app's own feature description rather than any screenshot - sized to match the
+    /// established "wide card" aspect ratio of Timer/Media rather than guessed
+    /// independently.</summary>
+    public const float QuickLaunchWidth = 500f;
+    public const float QuickLaunchHeight = 160f;
+    public const float BatteryWidth = 450f;
+    public const float BatteryHeight = 140f;
+
+    /// <summary>Quick Controls: Wi-Fi/Bluetooth/Airplane toggles, Power Plan switch,
+    /// brightness/volume sliders, Magnifier/Screen Recording shortcuts - a PC-relevant
+    /// subset of iOS's Control Center, requested directly rather than inferred from any
+    /// reference screenshot.</summary>
+    public const float QuickControlsWidth = 650f;
+    public const float QuickControlsHeight = 260f;
 
     // ---- Idle strip ----------------------------------------------------------
     /// <summary>Default hairline thickness. Exposed as a slider (reference default is 5px).</summary>

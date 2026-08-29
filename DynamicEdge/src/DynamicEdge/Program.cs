@@ -1,9 +1,14 @@
 using System.Windows;
+using DynamicEdge.Battery;
 using DynamicEdge.Clipboard;
 using DynamicEdge.Interop;
 using DynamicEdge.Island;
 using DynamicEdge.Media;
+using DynamicEdge.QuickControls;
+using DynamicEdge.QuickLaunch;
+using DynamicEdge.Settings;
 using DynamicEdge.Timing;
+using DynamicEdge.Tray;
 
 namespace DynamicEdge;
 
@@ -30,19 +35,47 @@ internal static class Program
             ShutdownMode = ShutdownMode.OnExplicitShutdown
         };
 
+        var settings = new SettingsService();
+        settings.Load();
+
         using var island = new IslandWindow();
+        // Attached BEFORE Show(): Show() immediately applies the Collapsed state, which
+        // reads HairlineThicknessPx - attaching settings after Show() would mean a
+        // previously-saved thickness only took effect once something later changed a
+        // setting, rather than from the very first frame.
+        island.AttachSettings(settings);
         island.Show();
 
+        SettingsWindow? settingsWindow = null;
+        void OpenSettings()
+        {
+            // Lazily created, then reused - Show()/Activate() on a Closed window would
+            // throw, so Closing hides it instead of letting WPF actually destroy it.
+            if (settingsWindow is null)
+            {
+                settingsWindow = new SettingsWindow(settings, island);
+                settingsWindow.Closing += (_, e) => { e.Cancel = true; settingsWindow.Hide(); };
+            }
+            settingsWindow.Show();
+            settingsWindow.Activate();
+        }
+
+        using var trayIcon = new TrayIconService(
+            isVisible: () => island.State != IslandState.Hidden,
+            toggleVisibility: island.ToggleVisibility,
+            openSettings: OpenSettings,
+            exit: () => app.Shutdown());
+        trayIcon.Start();
+
         // The hotkey is the only override if click-through ever misbehaves; a total
-        // failure to bind any candidate is worth knowing about immediately rather than
-        // discovering it the hard way. TODO(Phase 5): surface this in Settings/About
-        // instead of the debug console once that window exists.
+        // failure to bind any candidate is worth knowing about immediately. Also shown
+        // in Settings > Position & Docking and > About, via IslandWindow.BoundHotkeyLabel.
         System.Diagnostics.Debug.WriteLine(island.BoundHotkeyLabel is { } bound
             ? $"[DynamicEdge] Escape hotkey bound: {bound}"
             : "[DynamicEdge] WARNING: no escape hotkey could be registered - all candidates were already claimed.");
 
         var mediaService = new MediaSessionService(Windows.System.DispatcherQueue.GetForCurrentThread());
-        var mediaWindow = new MediaContentWindow(mediaService, island);
+        var mediaWindow = new MediaContentWindow(mediaService, island, OpenSettings);
 
         // NOT Show(): Show() forces Visibility to Visible immediately, which would flash
         // the (empty, unpositioned) content window on screen before the island ever
@@ -57,7 +90,7 @@ internal static class Program
         // remarks on why Main stays synchronous rather than `static async Task Main`.
         _ = mediaService.InitializeAsync();
 
-        var timerWindow = new TimerContentWindow(island);
+        var timerWindow = new TimerContentWindow(island, OpenSettings);
         new System.Windows.Interop.WindowInteropHelper(timerWindow).EnsureHandle();
 
         var clipboardHistory = new ClipboardHistoryService();
@@ -72,6 +105,17 @@ internal static class Program
 
         var clipboardWindow = new ClipboardContentWindow(island, clipboardHistory);
         new System.Windows.Interop.WindowInteropHelper(clipboardWindow).EnsureHandle();
+
+        var quickLaunch = new QuickLaunchService();
+        quickLaunch.Load();
+        var quickLaunchWindow = new QuickLaunchContentWindow(island, quickLaunch);
+        new System.Windows.Interop.WindowInteropHelper(quickLaunchWindow).EnsureHandle();
+
+        var batteryWindow = new BatteryContentWindow(island);
+        new System.Windows.Interop.WindowInteropHelper(batteryWindow).EnsureHandle();
+
+        var quickControlsWindow = new QuickControlsContentWindow(island);
+        new System.Windows.Interop.WindowInteropHelper(quickControlsWindow).EnsureHandle();
 
         return app.Run();
     }

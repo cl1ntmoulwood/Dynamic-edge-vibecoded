@@ -1,0 +1,1306 @@
+# DynamicEdge: Product Trade-off Analysis & Core Verdict
+
+---
+
+## Executive Summary & Context
+
+**DynamicEdge** is a contextual peripheral workspace element—an interactive, collapsible side-rail designed to provide fast access to contextual metadata, secondary navigation, and micro-actions without displacing the primary workspace canvas. 
+
+This document delivers a technical, architectural, and user-experience evaluation regarding whether to introduce **Auto-Expansion Capabilities** into DynamicEdge. It analyzes the hover-only baseline model, weighs user annoyance against task utility, evaluates architectural constraints, and renders a final verdict: **Narrow-Scope Build (Intent-Gated Auto-Expansion)**.
+
+---
+
+## Section 1: Deep-Dive Baseline Analysis (Hover-Only Model)
+
+The current baseline relies on a standard hover model where hovering over a collapsed dynamic strip (width: `48px`) expands the panel into a fully interactive workspace drawer (width: `320px`).
+
+```
++------------------------------------+-----------------------+
+|                                    | DynamicEdge (Collapsed)|
+|                                    | [ 48px ]              |
+|                                    |                       |
+|        Primary Workspace           | Mouse Cursor (Pass)   |
+|                                    | ------->              |
+|                                    |                       |
++------------------------------------+-----------------------+
+```
+
+### 1. UX Ergonomics & Fitts's Law
+* **Boundary Advantage**: According to Fitts’s Law ($MT = a + b \log_2(1 + D/W)$), edges of a screen theoretically provide infinite target width ($W$) along the perpendicular axis, reducing movement time ($MT$).
+* **Friction Points**: When DynamicEdge relies on raw hover detection, the edge boundary becomes hyper-sensitive. The mouse cursor frequently crosses this boundary during unrelated diagonal travel across the main viewport, causing unexpected expansion.
+
+### 2. Interaction Latency Profiles
+* **Immediate Hover ($0\text{ms}$ delay)**: Yields a high rate of false positives. Any pass-through mouse trajectory triggers layout reflows and visual clutter.
+* **Naive Delayed Hover ($150\text{ms} - 300\text{ms}$ delay)**: Mitigates pass-through triggers but introduces a perceptible visual lag ("sluggishness"), frustrating users who intend to access the panel.
+
+### 3. System Architecture & Rendering Performance
+* **Event Overhead**: Continuous listener monitoring (`mousemove`, `mouseenter`, `mouseleave`) across edge boundaries requires un-throttled event streams, spiking main-thread activity during rapid mouse movements.
+* **Reflow & Composition**: Un-gated hover expansion forces layout recalculated cycles (Reflow/Repaint) or requires expensive hardware acceleration layers (`will-change: transform`) that consume GPU memory constantly.
+
+---
+
+## Section 2: Architectural & UX Arguments FOR Auto-Expansion
+
+```
+[ User Trajectory ] ---> ( Intent Threshold Met ) ---> [ Auto-Expanded State ]
+                                                               |
+                                                   ( Zero Clicks Required )
+```
+
+### 1. UX & Product Utility Arguments
+* **Zero-Click Efficiency**: Eliminates explicit click actions for high-frequency workflows, reducing physical ergonomics costs (RSI/finger fatigue) across power-user cohorts.
+* **Information Scent & Progressive Disclosure**: Reveals contextual metadata dynamically as the user's focus shifts toward peripheral controls, creating a responsive workspace feel.
+* **Fluidity in Multi-Panel Workflows**: Allows seamless glanceability and quick inline updates without breaking the user’s primary input focus.
+
+### 2. Architectural & Technical Feasibility Arguments
+* **Predictive Asset Prefetching**: Triggering expansion prior to explicit user clicks allows background fetch pipelines to populate panel sub-views ahead of time, making data loading appear instant.
+* **State Continuity**: Maintaining state transition hooks inside a managed auto-expansion controller allows centralized handling of telemetry, state rollbacks, and animation sequences.
+
+---
+
+## Section 3: Architectural & UX Arguments AGAINST Auto-Expansion
+
+```
+[ Unintended Trajectory ] ---> ( Naive Auto-Expand ) ---> [ Visual Thrashing ]
+                                                                 |
+                                                     ( Context Switch / Annoyance )
+```
+
+### 1. UX & Cognitive Load Arguments
+* **The "Midas Touch" Problem**: Every pixel on the dynamic edge becomes interactive. Unintended hover events trigger disruptive visual shifts that draw focus away from the primary canvas.
+* **Loss of Spatial Stability**: Dynamic expansion disrupts spatial memory by temporarily overlapping or shifting primary workspace elements, causing cognitive disorientation.
+* **Diagonal Movement Blockers**: When moving diagonally toward a submenu inside an expanded DynamicEdge, the mouse cursor often exits the active target zone, unintentionally triggering a collapse.
+
+### 2. Architectural & Engineering Overhead
+* **Diagonal Trajectory Hysteresis**: Prevents premature collapse by constructing an imaginary triangular safe zone (raycasting) between the cursor and the panel corners.
+
+```
+Cursor (X,Y)
+  \
+   \  Safe Zone (Triangle Hysteresis)
+    \----------------------+
+    | Expanded DynamicEdge |
+    +----------------------+
+```
+
+* **Layout Thrashing & Compositing Bottlenecks**: Uncontrolled hover expansion forces DOM reflows across the primary content canvas if the panel is in inline push mode (vs. overlay mode).
+* **Focus Management & Accessibility (a11y) Breakdown**:
+  * Keyboard users (navigating via `Tab`/`Shift+Tab`) face sync issues between `DOM focus` and `hover focus`.
+  * Screen readers struggle with unexpected `aria-expanded` updates triggered by mouse movement rather than explicit input.
+
+---
+
+## Section 4: Quantitative & Qualitative Trade-Off Framework
+
+### Balancing Model: Annoyance vs. Utility
+
+$$\text{Net Value} = U_{\text{Task completion delta}} - \left( A_{\text{Trigger frequency}} \times C_{\text{Recovery cost}} \right)$$
+
+Where:
+* $U_{\text{Task completion delta}}$ = Time saved by eliminating an explicit click ($~150\text{ms} - 300\text{ms}$).
+* $A_{\text{Trigger frequency}}$ = Rate of unintended cursor pass-throughs.
+* $C_{\text{Recovery cost}}$ = Time and cognitive overhead to dismiss an unwanted panel ($~500\text{ms} - 1200\text{ms}$).
+
+### Trade-Off Matrix
+
+| Evaluation Vector | Hover-Only (Baseline) | Naive Auto-Expansion | Intent-Gated Auto-Expansion |
+| :--- | :--- | :--- | :--- |
+| **Accidental Triggers** | Medium | High | Very Low |
+| **Task Velocity** | Moderate | High (when intended) | Maximum |
+| **Cognitive Load** | Low | High | Low |
+| **Accessibility (a11y)**| Predictable | Broken/Disruptive | Compliant (Focus Controlled)|
+| **Engineering Cost** | Low | Low | Moderate |
+
+### Intent Inference Heuristics
+
+To justify auto-expansion, the system must evaluate three spatial vectors before triggering expansion:
+
+```
+           +---------------------------------------------+
+           | Vector 1: Velocity Threshold (|v| < 0.15px/ms)|
+           +---------------------------------------------+
+                                  |
+                                  v
+           +---------------------------------------------+
+           | Vector 2: Dwell Time Window (t > 150ms)     |
+           +---------------------------------------------+
+                                  |
+                                  v
+           +---------------------------------------------+
+           | Vector 3: Vector Trajectory (Dot Product > 0.8)|
+           +---------------------------------------------+
+```
+
+1. **Velocity Threshold ($|v|$)**: Cursor deceleration must fall below $0.15\text{px/ms}$ near the edge boundary (filtering out fast pass-throughs).
+2. **Dwell Time Window ($t_{\text{dwell}}$)**: Cursor must remain within the dynamic trigger zone for $\ge 150\text{ms}$.
+3. **Trajectory Vector Alignment ($\vec{v} \cdot \vec{n}$)**: Directional vector of the cursor must align within a $30^\circ$ cone perpendicular to the panel edge.
+
+---
+
+## Section 5: Core Verdict & Strategic Recommendation
+
+### **VERDICT: NARROW-SCOPE BUILD (Intent-Gated Auto-Expansion)**
+
+We explicitly reject the **Un-Gated Auto-Expansion** model due to high cognitive annoyance and frequent unintended triggers. We also reject the **No-Build** stance, as static interaction patterns unnecessarily restrict workflow speed for power users.
+
+Instead, we commit to a **Narrow-Scope Build** under strict technical guardrails.
+
+---
+
+### Implementation Scope & Technical Guardrails
+
+#### 1. Gated Trigger Engine (Intent Engine)
+DynamicEdge auto-expansion **must only** execute when all three heuristic criteria are met simultaneously:
+* **Deceleration Gating**: Cursor velocity $|v| < 0.12\text{px/ms}$ upon entering the $48\text{px}$ boundary.
+* **Temporal Buffer**: Continuous hover dwell time $\ge 180\text{ms}$.
+* **Raycast Triangular Hysteresis**: Trajectory vector points toward the expansion plane.
+
+#### 2. Layout Mode Isolation
+* DynamicEdge **must render as an absolute overlay** over the primary canvas during auto-expansion.
+* Inline/Push layout recalculations (DOM reflows) are prohibited during auto-expansion to prevent UI stutter and layout shifts.
+
+#### 3. Spatial & State Safety Controls
+* **Dismissal Threshold**: If the cursor exits the expanded boundary by $> 20\text{px}$ at a velocity $> 0.3\text{px/ms}$, collapse execution triggers immediately ($0\text{ms}$ delay).
+* **Explicit Pinning**: If a user interacts with an expanded control (e.g., clicks an input field or button), the panel toggles to a **Pinned State**, disabling auto-collapse until manually closed.
+
+#### 4. Accessibility & User Choice Override
+* **User Setting Switch**: Provide an explicit opt-out toggle in Settings: `[x] Enable DynamicEdge Auto-Expansion`.
+* **Reduced Motion & Focus Respect**: Respect system-level `prefers-reduced-motion` flags by disabling transition animations, and ensure DOM focus remains on the primary canvas during auto-expansion unless explicitly moved via keyboard navigation (`Tab` or dedicated hotkey).
+
+---
+
+# TECHNICAL SPECIFICATION: GSMTC Media Signal & Deduplication Engine
+
+---
+
+## 1. System Context & WinRT Overview
+
+The `MediaSessionService` acts as a concrete wrapper around the Windows Runtime `Windows.Media.Control` namespace APIs:
+* `GlobalSystemMediaTransportControlsSessionManager` (GSMTC Manager)
+* `GlobalSystemMediaTransportControlsSession` (GSMTC Session)
+* `GlobalSystemMediaTransportControlsSessionPlaybackInfo`
+* `GlobalSystemMediaTransportControlsSessionMediaProperties`
+
+This specification defines the exact event-handling mechanics, metadata-fetching synchronization pipelines, keying algorithms, and time-window deduplication logic required to reliably emit **Auto-Expansion Triggers** without event storming, ghost triggers, or interface chatter.
+
+---
+
+## 2. GSMTC API Event Mapping & Trigger Conditions
+
+### 2.1 WinRT Subscriptions & Service Hooking
+
+`MediaSessionService` MUST maintain subscriptions to the following lower-level WinRT events:
+
+1. **Manager Level:**
+   * `GlobalSystemMediaTransportControlsSessionManager.CurrentSessionChanged`
+   * `GlobalSystemMediaTransportControlsSessionManager.SessionsChanged`
+
+2. **Session Level (Dynamically attached/detached upon active session mutation):**
+   * `GlobalSystemMediaTransportControlsSession.PlaybackInfoChanged`
+   * `GlobalSystemMediaTransportControlsSession.MediaPropertiesChanged`
+   * `GlobalSystemMediaTransportControlsSession.TimelinePropertiesChanged`
+
+```
++-----------------------------------------------------------------------------------+
+|               GlobalSystemMediaTransportControlsSessionManager                    |
++-----------------------------------------------------------------------------------+
+       | (CurrentSessionChanged / SessionsChanged)
+       v
++-----------------------------------------------------------------------------------+
+|                        MediaSessionService (Service Layer)                        |
+|  +-----------------------------------------------------------------------------+  |
+|  | Attach Handlers: PlaybackInfoChanged, MediaPropertiesChanged, Timeline...   |  |
+|  +-----------------------------------------------------------------------------+  |
++-----------------------------------------------------------------------------------+
+```
+
+---
+
+### 2.2 Trigger Event Matrix
+
+An **Auto-Expansion Intent Signal** is evaluated ONLY when one of three precise hardware/OS conditions occurs.
+
+| Trigger Identifier | Native WinRT Event Source | Condition / Filter Rule | Pre-Condition State | Post-Condition State |
+| :--- | :--- | :--- | :--- | :--- |
+| **`TRIG_SESSION_CLAIM`** | `SessionManager.CurrentSessionChanged` | Target session is non-null **AND** `PlaybackStatus == Playing`. | No session OR Different `SourceAppUserModelId` OR `PlaybackStatus != Playing`. | Active session switches to target app with active audio output. |
+| **`TRIG_PLAYBACK_STATE`** | `Session.PlaybackInfoChanged` | `PlaybackStatus` evaluation transitions directly to `Playing`. | `PlaybackStatus` is `Paused`, `Stopped`, `Closed`, or `Changing`. | `PlaybackStatus == Playing`. |
+| **`TRIG_TRACK_BOUND`** | `Session.MediaPropertiesChanged` | Track metadata signature changes while the current session remains continuously in `Playing`. | `PlaybackStatus == Playing` (Existing track). | `PlaybackStatus == Playing` (New Track Hash). |
+
+---
+
+### 2.3 Async Metadata Settling (The "Late Metadata" Pipeline)
+
+WinRT delivers `PlaybackInfoChanged` synchronously relative to transport button presses, but `MediaPropertiesChanged` and `TryGetMediaPropertiesAsync()` settle **asynchronously**. Generating an expansion trigger before metadata settles results in blank/stale UI rendered during auto-expansion.
+
+```
+WinRT Event Stream:
+[PlaybackInfoChanged (Playing)] ---- (0ms to 250ms Delay) ----> [MediaPropertiesChanged]
+                                                                        |
+                                                                        v
+                                                            [Fetch Metadata Async]
+                                                                        |
+                                                                        v
+                                                            [Emit Expansion Trigger]
+```
+
+#### Metadata Synchronization Algorithm
+
+1. On `TRIG_PLAYBACK_STATE` (`PlaybackStatus == Playing`):
+   * Do **NOT** immediately emit an Auto-Expansion Signal.
+   * Start an internal metadata settling timer (`T_settle` = 150ms).
+   * Call `Session.TryGetMediaPropertiesAsync()`.
+2. If `MediaPropertiesChanged` fires during `T_settle`:
+   * Cancel `T_settle`.
+   * Fetch updated `GlobalSystemMediaTransportControlsSessionMediaProperties`.
+   * Pass payload directly to the **Deduplication Engine**.
+3. If `T_settle` expires without a new `MediaPropertiesChanged` event:
+   * Evaluate the result of `TryGetMediaPropertiesAsync()`.
+   * If metadata is non-empty (Title OR Artist is present), pass payload to the **Deduplication Engine**.
+   * If metadata is empty, defer auto-expansion until `MediaPropertiesChanged` fires or up to `T_max_wait` (750ms).
+
+---
+
+## 3. Keying Strategy for Deduplication
+
+To evaluate whether an incoming event represents a novel context expansion or a redundant system duplicate, the engine generates a deterministic **Composite Deduplication Key**.
+
+### 3.1 Composite Key Structure
+
+The key MUST be computed as a cryptographic or collision-resistant 64-bit integer hash (e.g., FNV-1a 64-bit or MurmurHash3) over the normalized string fields of the payload.
+
+```
+CompositeKey = Hash64(
+    Normalized(SourceAppUserModelId) + "|" +
+    Normalized(Title)                + "|" +
+    Normalized(Artist)               + "|" +
+    Normalized(AlbumTitle)           + "|" +
+    TrackNumber                      + "|" +
+    TriggerCategory
+)
+```
+
+#### Field Normalization Rules
+
+* `SourceAppUserModelId`: Lowercase, trimmed (e.g., `spotify.exe` or `chrome.exe`).
+* `Title`: Trimmed, collapsed spaces, lowercased. Empty string converted to `__UNKNOWN_TITLE__`.
+* `Artist`: Trimmed, collapsed spaces, lowercased. Empty string converted to `__UNKNOWN_ARTIST__`.
+* `AlbumTitle`: Trimmed, collapsed spaces, lowercased. Empty string converted to `__UNKNOWN_ALBUM__`.
+* `TrackNumber`: Integer string representation (`0` if absent).
+* `TriggerCategory`: Enum value mapped to string: `SESSION_CHANGE`, `STATE_TRANSITION`, `TRACK_CHANGE`.
+
+---
+
+## 4. Time-Window Deduplication Logic Engine
+
+Multiple events fire in rapid succession during a single track change (e.g., `PlaybackInfoChanged` $\rightarrow$ `TimelinePropertiesChanged` $\rightarrow$ `MediaPropertiesChanged` $\rightarrow$ `PlaybackInfoChanged`). The Deduplication Engine filters out event noise using a three-tier sliding window.
+
+```
+                     TIME SLIDING WINDOWS
+|=================================================================|
+| [  T_debounce (250ms)  ]                                        |  <- Coalesce Burst Events
+|-----------------------------------------------------------------|
+| [             T_cooldown (1000ms)             ]                 |  <- Prevent Rapid Pause/Play Spam
+|-----------------------------------------------------------------|
+| [                         T_suppression (3000ms)              ] |  <- Duplicate Expand Lockout
+|=================================================================|
+```
+
+### 4.1 Time Window Parameters
+
+| Parameter | Default Value | Purpose |
+| :--- | :--- | :--- |
+| **`T_debounce`** | `250 ms` | Accumulation window to coalesce closely spaced OS events into a single atomic change. |
+| **`T_cooldown`** | `1000 ms` | Pause/Play toggle lock-out window. Prevents expansion UI spamming when a user rapidly toggles play/pause. |
+| **`T_suppression`**| `3000 ms` | Duplicate Expansion Lockout. Suppresses identical auto-expansion events for the same key. |
+
+---
+
+### 4.2 State Machine & Deduplication Flowchart
+
+When a candidate payload passes the Async Metadata Settling pipeline, it enters the decision engine:
+
+```
+                      [Incoming Candidate Trigger]
+                                   |
+                                   v
+                    Compute CompositeDeduplicationKey
+                                   |
+                                   v
+             Has explicit Pause/Play Cooldown expired?
+             (Timestamp - LastPausePlayTime > T_cooldown)
+                                   |
+                         +---------+---------+
+                         |                   |
+                        NO                  YES
+                         |                   |
+                         v                   v
+                [DROP: Cooldown Active]  Is CompositeKey == LastEmittedKey?
+                                             |
+                                   +---------+---------+
+                                   |                   |
+                                  YES                  NO
+                                   |                   |
+                                   v                   v
+                     Is Timestamp - LastEmittedTime   [EMIT EXPANSION TRIGGER]
+                         < T_suppression?             Update:
+                                   |                  - LastEmittedKey
+                         +---------+---------+        - LastEmittedTime
+                         |                   |
+                        YES                  NO
+                         |                   |
+                         v                   v
+              [DROP: Suppressed Duplicate]  [EMIT EXPANSION TRIGGER]
+                                            Update:
+                                            - LastEmittedKey
+                                            - LastEmittedTime
+```
+
+---
+
+### 4.3 Deduplication Engine Implementation Specification
+
+```csharp
+public sealed class MediaDeduplicationEngine
+{
+    private readonly TimeSpan _debounceWindow = TimeSpan.FromMilliseconds(250);
+    private readonly TimeSpan _cooldownWindow = TimeSpan.FromMilliseconds(1000);
+    private readonly TimeSpan _suppressionWindow = TimeSpan.FromMilliseconds(3000);
+
+    private ulong _lastEmittedKey = 0;
+    private DateTimeOffset _lastEmittedTimestamp = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastPausePlayTimestamp = DateTimeOffset.MinValue;
+    
+    private readonly object _stateLock = new object();
+
+    public enum TriggerCategory
+    {
+        SessionChange,
+        StateTransition,
+        TrackChange
+    }
+
+    public struct CandidatePayload
+    {
+        public string AppId;
+        public string Title;
+        public string Artist;
+        public string AlbumTitle;
+        public int TrackNumber;
+        public TriggerCategory Category;
+        public DateTimeOffset EventTimestamp;
+    }
+
+    public bool ShouldEmitAutoExpansion(CandidatePayload payload)
+    {
+        lock (_stateLock)
+        {
+            DateTimeOffset now = payload.EventTimestamp;
+
+            // 1. Evaluate Pause/Play Cooldown Window
+            if (payload.Category == TriggerCategory.StateTransition)
+            {
+                if ((now - _lastPausePlayTimestamp) < _cooldownWindow)
+                {
+                    // User is spamming play/pause toggle.
+                    _lastPausePlayTimestamp = now;
+                    return false;
+                }
+                _lastPausePlayTimestamp = now;
+            }
+
+            // 2. Generate Hash
+            ulong currentKey = ComputeKey(payload);
+
+            // 3. Evaluate Duplicate Key and Suppression Window
+            if (currentKey == _lastEmittedKey)
+            {
+                TimeSpan elapsedSinceLastEmission = now - _lastEmittedTimestamp;
+                if (elapsedSinceLastEmission < _suppressionWindow)
+                {
+                    // Redundant event within suppression boundary
+                    return false;
+                }
+            }
+
+            // 4. State Commit
+            _lastEmittedKey = currentKey;
+            _lastEmittedTimestamp = now;
+            return true;
+        }
+    }
+
+    private ulong ComputeKey(CandidatePayload payload)
+    {
+        string raw = $"{payload.AppId.Trim().ToLowerInvariant()}|" +
+                    $"{payload.Title.Trim().ToLowerInvariant()}|" +
+                    $"{payload.Artist.Trim().ToLowerInvariant()}|" +
+                    $"{payload.AlbumTitle.Trim().ToLowerInvariant()}|" +
+                    $"{payload.TrackNumber}|" +
+                    $"{payload.Category}";
+
+        return Fnv1a64.Hash(raw);
+    }
+}
+```
+
+---
+
+## 5. Edge Cases & Race Condition Mitigation
+
+### 5.1 Edge Case Handling Matrix
+
+| Scenario / Edge Case | System Behavior | Mitigation Strategy |
+| :--- | :--- | :--- |
+| **Rapid Next-Track Button Mash** | User clicks "Next Track" 5 times in 1 second. | `T_debounce` delays execution. intermediate track triggers are suppressed. Only the final settled track emits an expansion trigger once playback starts. |
+| **App Context Switch without Metadata Change** | User switches focus from Spotify (Playing) to Web Browser YouTube (Playing identical audio or transitioning). | `SourceAppUserModelId` forms part of `CompositeKey`. Hash changes even if track title is identical, forcing evaluation and clearing old key state. |
+| **Transient Session Disappearance ("Ghost Sessions")** | Web browsers destroy and re-create GSMTC sessions on tab changes. | Transient `Closed` or `Null` sessions set the service state to `PendingDisposal` for 500ms before clearing active state, suppressing false creation triggers. |
+| **Delayed Metadata Hydration** | Session transitions to `Playing` with empty strings, then populates metadata 400ms later. | The Async Metadata Settling pipeline suppresses the initial empty-state trigger and fires upon the arrival of `MediaPropertiesChanged`. |
+| **Background Seek Operations** | App updates position timeline rapidly, triggering `TimelinePropertiesChanged` or state changes. | `TimelinePropertiesChanged` is explicitly excluded from trigger evaluation. Only `PlaybackInfoChanged` and `MediaPropertiesChanged` enter the engine. |
+
+### 5.2 System Shutdown & Session Tear-Down
+
+When a dynamic session unbinds or terminates:
+1. `MediaSessionService` MUST unhook all WinRT event handlers from the target `GlobalSystemMediaTransportControlsSession` immediately.
+2. The internal `MediaDeduplicationEngine` state (`_lastEmittedKey`, `_lastEmittedTimestamp`) MUST be reset to default values to prevent key pollution when a new session starts with previously played media.
+
+---
+
+# Technical Specification: Island Window State Integration & Guard Logic
+
+This document specifies the state transition pipeline, guard conditions, conflict resolution logic, and method signatures for programmatically expanding an `IslandWindow` without direct user gestures.
+
+---
+
+## 1. System Architecture & State Machine
+
+```
+                            ┌────────────────────────┐
+                            │       COLLAPSED        │
+                            └───────────┬────────────┘
+                                        │
+                         Programmatic Expansion Request
+                                        │
+                                        v
+                            ┌────────────────────────┐
+                            │    PRE-FLIGHT GUARDS   │
+                            └───────────┬────────────┘
+                                        │
+                    ┌───────────────────┴───────────────────┐
+              Pass  │                                       │ Fail (Suppressed / Queued)
+                    v                                       v
+        ┌───────────────────────┐               ┌───────────────────────┐
+        │ EXPANDING_PROGRAMMATIC│               │      SUPPRESSED       │
+        └───────────┬───────────┘               └───────────────────────┘
+                    │ Animation Complete
+                    v
+        ┌───────────────────────┐
+        │ EXPANDED_PROGRAMMATIC │──────────────┐
+        └───────────┬───────────┘              │ User Touches Window
+                    │                          │
+                    │ Dwell Timer Expires      v
+                    │               ┌───────────────────────┐
+                    │               │ EXPANDED_INTERACTIVE  │
+                    │               └───────────────────────┘
+                    v                          │ User Releases Touch
+        ┌───────────────────────┐              │ (Dwell Reset)
+        │      COLLAPSING       │<─────────────┘
+        └───────────┬───────────┘
+                    │ Transition Finished
+                    v
+            [ COLLAPSED ]
+```
+
+### 1.1 State Definitions (`IslandState`)
+
+| State Enum | Type | Description |
+| :--- | :--- | :--- |
+| `collapsed` | Idle | Standard minimal dynamic island presentation. |
+| `evaluatingGuards` | Transient | Intercepts expansion triggers to process pre-flight safety checks. |
+| `expandingProgrammatic` | Active Transition | Frame size increasing via programmatic animation curve. |
+| `expandedProgrammatic` | Active Display | Fully expanded view held by a active dwell timer. |
+| `expandingInteractive` | User Transition | Gesture-driven physical frame enlargement (tracking touch). |
+| `expandedInteractive` | User Display | User is actively interacting with expanded view; system timers disabled. |
+| `collapsing` | Active Transition | Retracting back to minimal frame size. |
+| `suppressed` | Inactive | Deferred or dropped request due to fullscreen game, system locks, or active interaction. |
+
+---
+
+## 2. Guard Logic & Pre-Flight Conditions
+
+Programmatic expansions must execute a zero-latency evaluation across three independent guard contexts before mutating state.
+
+```
+                           +----------------------------------+
+                           | Programmatic Expansion Triggered |
+                           +----------------------------------+
+                                            |
+                                            v
+                      +-------------------------------------------+
+                      |   Guard 1: Environment Context Engine     |
+                      |   - Game Mode Active?                     |
+                      |   - Exclusive Fullscreen Window Present?  |
+                      |   - System UI Occluded?                   |
+                      +-------------------------------------------+
+                                            | Pass
+                                            v
+                      +-------------------------------------------+
+                      |   Guard 2: Interaction Lock Engine        |
+                      |   - Direct Touch Phase Active?            |
+                      |   - System Gesture Tracking In-Flight?    |
+                      |   - Edge Drag Processing?                 |
+                      +-------------------------------------------+
+                                            | Pass
+                                            v
+                      +-------------------------------------------+
+                      |   Guard 3: Timer & Preemption Engine      |
+                      |   - Existing Retract Animation Running?   |
+                      |   - Dwell Timer Currently Counting Down?  |
+                      |   - Higher Priority State Active?         |
+                      +-------------------------------------------+
+                                            | Pass
+                                            v
+                              [ Execute State Transition ]
+```
+
+### 2.1 Guard Matrix Definition
+
+#### Guard 1: Environment Context (`FullscreenGameGuard`)
+*   **Target**: Inhibit dynamic island expansions during immersive user scenarios (e.g., full-screen games, video playback, locked canvas operations).
+*   **Condition**:
+    $$\text{Block} = \text{IsFullscreenAppActive} \lor \text{IsGameModeEnabled} \lor \text{IsDisplayOccluded}$$
+*   **Action on Block**: Request is converted to `Suppressed`. If `ExpansionPriority >= .high`, request is pushed to `PendingQueue`; otherwise, dropped.
+
+#### Guard 2: Interaction Lock (`UserInteractionGuard`)
+*   **Target**: Prevent frame changes under user touches to avoid touch mis-registration or frame jitter.
+*   **Condition**:
+    $$\text{Block} = \text{TouchPhase} \in \{\text{began}, \text{moved}\} \lor \text{IsSystemGestureTracking} == \text{true}$$
+*   **Action on Block**: Instantly defer programmatic transition. Yield control to gesture state machine.
+
+#### Guard 3: Active Timers & Transitions (`DwellRetractTimerGuard`)
+*   **Target**: Prevent race conditions when programmatic expansion requests occur during retraction or active dwell timers.
+*   **Condition**: Evaluate active timers (`DwellTimer`, `RetractTimer`) and resolve based on priority preemption rules.
+
+---
+
+## 3. State Conflict Resolution Matrix
+
+When a programmatic request arrives while the `IslandWindow` is in an active non-collapsed state, the state engine evaluates the request's priority against the active state.
+
+### Priority Hierarchy
+1. `critical` (System alerts, incoming calls, emergency hardware state)
+2. `high` (Time-sensitive user notifications, active navigation step)
+3. `normal` (Background process complete, media update)
+4. `low` (Passive ambient status updates)
+
+### Conflict Resolution Table
+
+| Active State | Request Priority | Action Taken | Timer Action | Next State |
+| :--- | :--- | :--- | :--- | :--- |
+| **Collapsed** | Any | Accept | None | `expandingProgrammatic` |
+| **ExpandingProgrammatic** | $\ge$ Current Request | Preempt current animation | Invalidate active animation | `expandingProgrammatic` |
+| **ExpandingProgrammatic** | $<$ Current Request | Drop / Queue | Maintain current animation | No Change |
+| **ExpandedProgrammatic** | Higher Priority | Interrupt dwell, re-layout | Invalidate Dwell Timer | `expandingProgrammatic` |
+| **ExpandedProgrammatic** | Lower/Equal Priority | Drop or Append to Queue | Retain Dwell Timer | No Change |
+| **ExpandingInteractive** | Any | Block (User wins) | None | `expandingInteractive` |
+| **ExpandedInteractive** | Critical | Overlay/Badge (No Frame Mutation) | None | `expandedInteractive` |
+| **ExpandedInteractive** | High / Normal / Low | Defer to Queue | Lock Dwell Reset | `expandedInteractive` |
+| **Collapsing** | Any | Interrupt collapse velocity | Cancel Retract Timer | `expandingProgrammatic` |
+
+---
+
+## 4. Production Interface & Method Signatures
+
+The following interfaces define the complete contract for state transitions, guard checks, and timer operations.
+
+```swift
+import Foundation
+import CoreGraphics
+
+// MARK: - Core Enums & Data Structures
+
+public enum IslandState: Equatable, Sendable {
+    case collapsed
+    case evaluatingGuards
+    case expandingProgrammatic(priority: ExpansionPriority)
+    case expandedProgrammatic(priority: ExpansionPriority)
+    case expandingInteractive
+    case expandedInteractive
+    case collapsing
+    case suppressed(reason: GuardFailureReason)
+}
+
+public enum ExpansionPriority: Int, Comparable, Sendable {
+    case low = 0
+    case normal = 100
+    case high = 200
+    case critical = 300
+
+    public static func < (lhs: ExpansionPriority, rhs: ExpansionPriority) -> Bool {
+        return lhs.rawValue < rhs.rawValue
+    }
+}
+
+public enum GuardFailureReason: Equatable, Sendable {
+    case fullscreenAppActive
+    case gameModeEnabled
+    case userInteractionActive
+    case activeHigherPriorityState(currentPriority: ExpansionPriority)
+    case systemOccluded
+}
+
+public struct ProgrammaticExpansionPayload: Sendable {
+    public let id: UUID
+    public let targetSize: CGSize
+    public let priority: ExpansionPriority
+    public let dwellDuration: TimeInterval
+    public let animationDuration: TimeInterval
+    public let springDamping: CGFloat
+    
+    public init(
+        id: UUID = UUID(),
+        targetSize: CGSize,
+        priority: ExpansionPriority,
+        dwellDuration: TimeInterval = 4.0,
+        animationDuration: TimeInterval = 0.35,
+        springDamping: CGFloat = 0.85
+    ) {
+        self.id = id
+        self.targetSize = targetSize
+        self.priority = priority
+        self.dwellDuration = dwellDuration
+        self.animationDuration = animationDuration
+        self.springDamping = springDamping
+    }
+}
+
+public struct GuardCheckResult: Sendable {
+    public let isPassed: Bool
+    public let failureReasons: [GuardFailureReason]
+    
+    public static var pass: GuardCheckResult {
+        return GuardCheckResult(isPassed: true, failureReasons: [])
+    }
+    
+    public static func fail(reasons: [GuardFailureReason]) -> GuardCheckResult {
+        return GuardCheckResult(isPassed: false, failureReasons: reasons)
+    }
+}
+
+// MARK: - Core Protocols
+
+@MainActor
+public protocol IslandGuardEvaluatorProtocol {
+    func evaluateAllGuards(for request: ProgrammaticExpansionPayload, currentState: IslandState) -> GuardCheckResult
+    func checkEnvironmentGuard() -> Result<Void, GuardFailureReason>
+    func checkUserInteractionGuard() -> Result<Void, GuardFailureReason>
+    func checkConflictGuard(requestPriority: ExpansionPriority, currentState: IslandState) -> Result<Void, GuardFailureReason>
+}
+
+@MainActor
+public protocol IslandTimerManagerProtocol {
+    func startDwellTimer(duration: TimeInterval, onExpire: @escaping @MainActor () -> Void)
+    func cancelDwellTimer()
+    func startRetractTimer(duration: TimeInterval, onExpire: @escaping @MainActor () -> Void)
+    func cancelRetractTimer()
+    func resetAllTimers()
+    var isDwellTimerActive: Bool { get }
+    var isRetractTimerActive: Bool { get }
+}
+
+@MainActor
+public protocol IslandWindowStateEngineDelegate: AnyObject {
+    func stateEngine(_ engine: IslandWindowStateEngineProtocol, didTransitionTo state: IslandState)
+    func stateEngine(_ engine: IslandWindowStateEngineProtocol, didSuppressRequest request: ProgrammaticExpansionPayload, reason: GuardFailureReason)
+    func stateEngine(_ engine: IslandWindowStateEngineProtocol, executeFrameAnimation payload: ProgrammaticExpansionPayload, completion: @escaping () -> Void)
+}
+
+@MainActor
+public protocol IslandWindowStateEngineProtocol: AnyObject {
+    var currentState: IslandState { get }
+    var delegate: IslandWindowStateEngineDelegate? { get set }
+    
+    func requestProgrammaticExpansion(_ payload: ProgrammaticExpansionPayload)
+    func handleTouchBegan()
+    func handleTouchEnded()
+    func forceCollapse(animated: Bool)
+}
+```
+
+---
+
+## 5. Complete Reference Implementation
+
+This reference implementation handles atomic state transitions, guard checks, conflict resolution, timer management, and queueing.
+
+```swift
+import Foundation
+import CoreGraphics
+
+// MARK: - Guard Evaluator Implementation
+
+@MainActor
+public final class IslandGuardEvaluator: IslandGuardEvaluatorProtocol {
+    
+    private let environmentProvider: () -> (isFullscreen: Bool, isGameMode: Bool, isOccluded: Bool)
+    private let interactionProvider: () -> Bool
+    
+    public init(
+        environmentProvider: @escaping () -> (isFullscreen: Bool, isGameMode: Bool, isOccluded: Bool),
+        interactionProvider: @escaping () -> Bool
+    ) {
+        self.environmentProvider = environmentProvider
+        self.interactionProvider = interactionProvider
+    }
+    
+    public func evaluateAllGuards(for request: ProgrammaticExpansionPayload, currentState: IslandState) -> GuardCheckResult {
+        var failures: [GuardFailureReason] = []
+        
+        if case .failure(let reason) = checkEnvironmentGuard() {
+            failures.append(reason)
+        }
+        
+        if case .failure(let reason) = checkUserInteractionGuard() {
+            failures.append(reason)
+        }
+        
+        if case .failure(let reason) = checkConflictGuard(requestPriority: request.priority, currentState: currentState) {
+            failures.append(reason)
+        }
+        
+        return failures.isEmpty ? .pass : .fail(reasons: failures)
+    }
+    
+    public func checkEnvironmentGuard() -> Result<Void, GuardFailureReason> {
+        let env = environmentProvider()
+        if env.isFullscreen { return .failure(.fullscreenAppActive) }
+        if env.isGameMode { return .failure(.gameModeEnabled) }
+        if env.isOccluded { return .failure(.systemOccluded) }
+        return .success(())
+    }
+    
+    public func checkUserInteractionGuard() -> Result<Void, GuardFailureReason> {
+        if interactionProvider() {
+            return .failure(.userInteractionActive)
+        }
+        return .success(())
+    }
+    
+    public func checkConflictGuard(requestPriority: ExpansionPriority, currentState: IslandState) -> Result<Void, GuardFailureReason> {
+        switch currentState {
+        case .collapsed, .suppressed, .collapsing:
+            return .success(())
+            
+        case .expandingProgrammatic(let activePriority), .expandedProgrammatic(let activePriority):
+            if requestPriority > activePriority {
+                return .success(())
+            } else {
+                return .failure(.activeHigherPriorityState(currentPriority: activePriority))
+            }
+            
+        case .expandingInteractive, .expandedInteractive:
+            return .failure(.userInteractionActive)
+            
+        case .evaluatingGuards:
+            return .failure(.activeHigherPriorityState(currentPriority: .critical))
+        }
+    }
+}
+
+// MARK: - Timer Manager Implementation
+
+@MainActor
+public final class IslandTimerManager: IslandTimerManagerProtocol {
+    private var dwellTimer: Task<Void, Never>?
+    private var retractTimer: Task<Void, Never>?
+    
+    public var isDwellTimerActive: Bool { dwellTimer != nil }
+    public var isRetractTimerActive: Bool { retractTimer != nil }
+    
+    public init() {}
+    
+    public func startDwellTimer(duration: TimeInterval, onExpire: @escaping @MainActor () -> Void) {
+        cancelDwellTimer()
+        dwellTimer = Task { @MainActor in
+            let nanoseconds = UInt64(duration * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: nanoseconds)
+            guard !Task.isCancelled else { return }
+            self.dwellTimer = nil
+            onExpire()
+        }
+    }
+    
+    public func cancelDwellTimer() {
+        dwellTimer?.cancel()
+        dwellTimer = nil
+    }
+    
+    public func startRetractTimer(duration: TimeInterval, onExpire: @escaping @MainActor () -> Void) {
+        cancelRetractTimer()
+        retractTimer = Task { @MainActor in
+            let nanoseconds = UInt64(duration * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: nanoseconds)
+            guard !Task.isCancelled else { return }
+            self.retractTimer = nil
+            onExpire()
+        }
+    }
+    
+    public func cancelRetractTimer() {
+        retractTimer?.cancel()
+        retractTimer = nil
+    }
+    
+    public func resetAllTimers() {
+        cancelDwellTimer()
+        cancelRetractTimer()
+    }
+}
+
+// MARK: - Main State Engine Implementation
+
+@MainActor
+public final class IslandWindowStateEngine: IslandWindowStateEngineProtocol {
+    
+    public private(set) var currentState: IslandState = .collapsed {
+        didSet {
+            if oldValue != currentState {
+                delegate?.stateEngine(self, didTransitionTo: currentState)
+            }
+        }
+    }
+    
+    public weak var delegate: IslandWindowStateEngineDelegate?
+    
+    private let guardEvaluator: IslandGuardEvaluatorProtocol
+    private let timerManager: IslandTimerManagerProtocol
+    private var pendingRequestsQueue: [ProgrammaticExpansionPayload] = []
+    
+    public init(
+        guardEvaluator: IslandGuardEvaluatorProtocol,
+        timerManager: IslandTimerManagerProtocol
+    ) {
+        self.guardEvaluator = guardEvaluator
+        self.timerManager = timerManager
+    }
+    
+    // MARK: - Programmatic Expansion Entrypoint
+    
+    public func requestProgrammaticExpansion(_ payload: ProgrammaticExpansionPayload) {
+        let previousState = currentState
+        currentState = .evaluatingGuards
+        
+        let guardResult = guardEvaluator.evaluateAllGuards(for: payload, currentState: previousState)
+        
+        guard guardResult.isPassed else {
+            currentState = previousState
+            let primaryReason = guardResult.failureReasons.first ?? .userInteractionActive
+            delegate?.stateEngine(self, didSuppressRequest: payload, reason: primaryReason)
+            
+            // Queue requests with high or critical priority for later execution
+            if payload.priority >= .high {
+                enqueueRequest(payload)
+            }
+            return
+        }
+        
+        // Passed pre-flight checks: Execute transition pipeline
+        executeProgrammaticExpansion(payload)
+    }
+    
+    // MARK: - Pipeline Execution Logic
+    
+    private func executeProgrammaticExpansion(_ payload: ProgrammaticExpansionPayload) {
+        // 1. Invalidate active timers to prevent dynamic race conditions
+        timerManager.resetAllTimers()
+        
+        // 2. Mutate state to transitioning state
+        currentState = .expandingProgrammatic(priority: payload.priority)
+        
+        // 3. Trigger frame animation delegate
+        delegate?.stateEngine(self, executeFrameAnimation: payload) { [weak self] in
+            guard let self = self else { return }
+            
+            // Validate state hasn't changed during animation
+            guard case .expandingProgrammatic(let priority) = self.currentState, priority == payload.priority else {
+                return
+            }
+            
+            // 4. Update to expanded state
+            self.currentState = .expandedProgrammatic(priority: payload.priority)
+            
+            // 5. Start auto-retract dwell timer
+            self.timerManager.startDwellTimer(duration: payload.dwellDuration) { [weak self] in
+                self?.initiateAutoCollapse()
+            }
+        }
+    }
+    
+    private func initiateAutoCollapse() {
+        guard case .expandedProgrammatic = currentState else { return }
+        
+        currentState = .collapsing
+        
+        let retractPayload = ProgrammaticExpansionPayload(
+            targetSize: .zero,
+            priority: .low,
+            animationDuration: 0.25
+        )
+        
+        delegate?.stateEngine(self, executeFrameAnimation: retractPayload) { [weak self] in
+            guard let self = self else { return }
+            guard case .collapsing = self.currentState else { return }
+            
+            self.currentState = .collapsed
+            self.processPendingQueue()
+        }
+    }
+    
+    // MARK: - Interactive State Overrides
+    
+    public func handleTouchBegan() {
+        timerManager.resetAllTimers()
+        switch currentState {
+        case .expandingProgrammatic, .expandedProgrammatic, .collapsing:
+            currentState = .expandingInteractive
+        case .collapsed:
+            currentState = .expandingInteractive
+        default:
+            break
+        }
+    }
+    
+    public func handleTouchEnded() {
+        if currentState == .expandingInteractive {
+            currentState = .expandedInteractive
+        }
+    }
+    
+    public func forceCollapse(animated: Bool) {
+        timerManager.resetAllTimers()
+        if animated {
+            currentState = .collapsing
+            let payload = ProgrammaticExpansionPayload(targetSize: .zero, priority: .critical, animationDuration: 0.2)
+            delegate?.stateEngine(self, executeFrameAnimation: payload) { [weak self] in
+                self?.currentState = .collapsed
+            }
+        } else {
+            currentState = .collapsed
+        }
+    }
+    
+    // MARK: - Queue Management
+    
+    private func enqueueRequest(_ payload: ProgrammaticExpansionPayload) {
+        pendingRequestsQueue.append(payload)
+        pendingRequestsQueue.sort { $0.priority > $1.priority }
+    }
+    
+    private func processPendingQueue() {
+        guard !pendingRequestsQueue.isEmpty, currentState == .collapsed else { return }
+        let nextRequest = pendingRequestsQueue.removeFirst()
+        requestProgrammaticExpansion(nextRequest)
+    }
+}
+```
+
+---
+
+## 6. Execution Trace Example
+
+```
+Time (ms)   Source                 State Engine Action                     Current State
+───────────────────────────────────────────────────────────────────────────────────────────────────
+0000ms      External Trigger       requestProgrammaticExpansion(P200)      evaluatingGuards
+0001ms      Guard System           Environment & Touch Check -> PASS       expandingProgrammatic(200)
+0002ms      Animation Engine       Executes Spring Layout                  expandingProgrammatic(200)
+0350ms      Animation Engine       Layout Done -> Fires Completion         expandedProgrammatic(200)
+0351ms      Timer System           startDwellTimer(duration: 4.0s)        expandedProgrammatic(200)
+1200ms      External Trigger       requestProgrammaticExpansion(P100)      evaluatingGuards
+1201ms      Guard System           Conflict Check: P100 < P200 -> FAIL     expandedProgrammatic(200)
+1202ms      State Engine           Suppress Request (P100 dropped)         expandedProgrammatic(200)
+4351ms      Timer System           Dwell Timer Expires -> Triggers Retract collapsing
+4601ms      Animation Engine       Retract Done -> Frame Restored          collapsed
+```
+
+---
+
+# Technical Specification: Settings Integration and Documentation Strategy
+
+This document provides the technical specification for settings integration, covering both operational verdicts: **Building** (active feature integration and UI representation) and **Not Building** (formal documentation of architectural boundaries and known limitations).
+
+---
+
+## 1. Executive Summary & Verdict Decision Framework
+
+Before applying configuration changes, the feature status must be evaluated against the following criteria:
+
+| Evaluation Metric | Path A Criteria (Verdict: **Building**) | Path B Criteria (Verdict: **Not Building**) |
+| :--- | :--- | :--- |
+| **Architectural Support** | Persistence APIs and schema migrations exist. | Key infrastructure is absent or out of scope. |
+| **UI UX Parity** | Toggle control maps cleanly to user workflows. | Setting introduces conflicting states or UI bloat. |
+| **Security & Privacy** | Data collection/behavior complies with privacy policy. | Unresolved compliance or data-retention risks. |
+
+Below are complete specifications for both verdict paths.
+
+---
+
+## 2. Specification for Verdict: **BUILDING**
+
+When the decision is to build and integrate the setting into the application runtime and user interface, follow the implementations below for `SettingsService` and `SettingsWindow`.
+
+### 2.1 Backend Specification (`SettingsService`)
+
+#### Configuration Property Requirements
+* **Setting Key Name:** `EnableRealTimeSync`
+* **Data Type:** `bool`
+* **Default Value:** `false` (Opt-in)
+* **Storage Scope:** User-level configuration file (`user.config` / `settings.json`)
+* **Thread Safety:** Thread-safe reads and writes via lock-free atomic atomic assignment or synchronization primitive.
+* **Notification:** Fires `PropertyChanged` (or event stream) upon value mutation.
+
+#### C# Implementation Definition
+
+```csharp
+namespace Application.Core.Services
+{
+    using System;
+    using System.ComponentModel;
+    using System.Runtime.CompilerServices;
+    using Microsoft.Extensions.Logging;
+
+    /// <summary>
+    /// Manages persistent application configuration settings and state notifications.
+    /// </summary>
+    public partial class SettingsService : ISettingsService, INotifyPropertyChanged
+    {
+        private const string EnableRealTimeSyncKey = "Settings.Network.EnableRealTimeSync";
+        private readonly ISettingsStorageProvider _storageProvider;
+        private readonly ILogger<SettingsService> _logger;
+        private readonly object _syncLock = new();
+
+        private bool _enableRealTimeSync;
+
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+        /// <summary>
+        /// Gets or sets a value indicating whether real-time cloud data synchronization is enabled.
+        /// </summary>
+        /// <value>
+        /// <c>true</c> if background real-time synchronization is active; otherwise, <c>false</c>.
+        /// Default is <c>false</c>.
+        /// </value>
+        /// <exception cref="InvalidOperationException">
+        /// Thrown when setting persistent storage write fails.
+        /// </exception>
+        public bool EnableRealTimeSync
+        {
+            get
+            {
+                lock (_syncLock)
+                {
+                    return _enableRealTimeSync;
+                }
+            }
+            set
+            {
+                lock (_syncLock)
+                {
+                    if (_enableRealTimeSync == value)
+                        return;
+
+                    _enableRealTimeSync = value;
+                    
+                    try
+                    {
+                        _storageProvider.Set(EnableRealTimeSyncKey, value);
+                        _storageProvider.Save();
+                        _logger.LogInformation("Setting '{Key}' updated to: {Value}", EnableRealTimeSyncKey, value);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Failed to persist setting change for key '{Key}'", EnableRealTimeSyncKey);
+                        throw new InvalidOperationException($"Unable to save setting {EnableRealTimeSyncKey}.", ex);
+                    }
+                }
+
+                OnPropertyChanged();
+            }
+        }
+
+        /// <summary>
+        /// Initializes default values and loads persisted state for real-time synchronization settings.
+        /// </summary>
+        private void InitializeRealTimeSyncSetting()
+        {
+            _enableRealTimeSync = _storageProvider.GetOrDefault(EnableRealTimeSyncKey, defaultValue: false);
+        }
+
+        protected virtual void OnPropertyChanged([CallerMemberName] string? propertyName = null)
+        {
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+        }
+    }
+}
+```
+
+---
+
+### 2.2 Frontend Specification (`SettingsWindow`)
+
+#### UI Layout & Interaction Requirements
+* **Control Type:** Toggle Switch (`ToggleSwitch` / `CheckBox` styled as a switch).
+* **Placement:** `Network & Data` Tab $\rightarrow$ `Synchronization` Section.
+* **Accessibility:** 
+  * `AutomationProperties.Name` = "Enable Real-Time Synchronization"
+  * `AutomationProperties.HelpText` = "Toggles background cloud data syncing on or off."
+  * Keyboard navigation accessible via `Tab` and state toggle via `Spacebar`.
+* **Localization Keys:**
+  * Header text: `Settings_Network_RealTimeSync_Title`
+  * Subtitle/Description text: `Settings_Network_RealTimeSync_Description`
+
+#### WPF / XAML Implementation Definition
+
+```xml
+<!-- SettingsWindow.xaml snippet -->
+<UserControl x:Class="Application.UI.Views.SettingsWindow"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" 
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:loc="clr-namespace:Application.UI.Localization"
+             mc:Ignorable="d" 
+             d:DesignHeight="450" d:DesignWidth="800">
+
+    <StackPanel Margin="16" Orientation="Vertical">
+        <!-- Network Synchronization Group Box -->
+        <GroupBox Header="{loc:Translate Settings_Group_Network}" Padding="12" Margin="0,0,0,16">
+            <Grid VerticalAlignment="Center">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <!-- Text Label & Subtitle -->
+                <StackPanel Grid.Column="0" Orientation="Vertical" VerticalAlignment="Center" Margin="0,0,16,0">
+                    <TextBlock Text="{loc:Translate Settings_Network_RealTimeSync_Title}" 
+                               Style="{StaticResource SubtitleTextBlockStyle}" 
+                               TextWrapping="Wrap" />
+                    <TextBlock Text="{loc:Translate Settings_Network_RealTimeSync_Description}" 
+                               Style="{StaticResource CaptionTextBlockStyle}" 
+                               Foreground="{DynamicResource SecondaryTextBrush}"
+                               TextWrapping="Wrap" 
+                               Margin="0,4,0,0" />
+                </StackPanel>
+
+                <!-- UI Toggle Switch -->
+                <ToggleButton Grid.Column="1"
+                              x:Name="RealTimeSyncToggle"
+                              Style="{StaticResource SwitchToggleButtonStyle}"
+                              IsChecked="{Binding SettingsService.EnableRealTimeSync, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                              AutomationProperties.Name="{loc:Translate Settings_Network_RealTimeSync_Title}"
+                              AutomationProperties.HelpText="{loc:Translate Settings_Network_RealTimeSync_Description}"
+                              VerticalAlignment="Center" 
+                              MinWidth="60"
+                              MinHeight="28" />
+            </Grid>
+        </GroupBox>
+    </StackPanel>
+</UserControl>
+```
+
+#### Code-Behind / View Model Linkage
+
+```csharp
+namespace Application.UI.Views
+{
+    using System.Windows.Controls;
+    using Application.Core.Services;
+
+    public partial class SettingsWindow : UserControl
+    {
+        public ISettingsService SettingsService { get; }
+
+        public SettingsWindow(ISettingsService settingsService)
+        {
+            InitializeComponent();
+            SettingsService = settingsService;
+            DataContext = this;
+        }
+    }
+}
+```
+
+---
+
+## 3. Specification for Verdict: **NOT BUILDING**
+
+When the decision is **NOT to build** or integrate the setting (due to technical scope limits, architectural deprecation, or deferred capabilities), code modification is prohibited. Instead, the formal XML documentation within `SettingsService` must be updated to document the boundary and limitation.
+
+### 3.1 Known Limitations Documentation Update (`SettingsService`)
+
+Below is the formal, production-grade XML documentation block to be applied directly to the class interface/definition of `SettingsService`.
+
+```csharp
+namespace Application.Core.Services
+{
+    /// <summary>
+    /// Provides central management and storage mechanisms for user preferences and application settings.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <strong>KNOWN LIMITATIONS & ARCHITECTURAL BOUNDARIES:</strong>
+    /// </para>
+    /// <list type="bullet">
+    ///   <item>
+    ///     <term>Real-Time Synchronization Control (Non-Supported)</term>
+    ///     <description>
+    ///     Granular, runtime-toggled real-time cloud data synchronization (<c>EnableRealTimeSync</c>) is explicitly 
+    ///     <strong>UNSUPPORTED</strong> in the current service architecture.
+    ///     </description>
+    ///   </item>
+    ///   <item>
+    ///     <term>Rationale</term>
+    ///     <description>
+    ///     The underlying data transport layer relies on persistent WebSockets with transactional guarantees 
+    ///     that cannot be safely suspended or re-established at runtime without risking local state desynchronization 
+    ///     or database lock contention.
+    ///     </description>
+    ///   </item>
+    ///   <item>
+    ///     <term>Workaround / Operational Guidance</term>
+    ///     <description>
+    ///     Synchronization modes must be defined at application launch via static configuration files 
+    ///     (<c>appsettings.json</c>) under the key <c>Network:SyncMode</c>. Runtime UI toggle controls for this feature 
+    ///     are intentionally omitted from <c>SettingsWindow</c> to prevent invalid configuration states.
+    ///     </description>
+    ///   </item>
+    ///   <item>
+    ///     <term>Future Architectural Criteria</term>
+    ///     <description>
+    ///     Support for dynamic runtime synchronization toggles will be re-evaluated upon completion of the 
+    ///     Event-Driven Subsystem Overhaul (Epic-4092), scheduled for v3.0 release.
+    ///     </description>
+    ///   </item>
+    /// </list>
+    /// </remarks>
+    public interface ISettingsService
+    {
+        // Interface signatures...
+    }
+}
+```
+
+---
+
+## 4. Verification & Validation Checklist
+
+| Target Item | Requirement | Verification Method |
+| :--- | :--- | :--- |
+| **Path A (Building)** | Setting property persists value correctly across application restarts. | Unit test verifying `_storageProvider.GetOrDefault` returns updated value. |
+| **Path A (Building)** | UI Toggle binding updates property reactively. | UI integration test triggering `IsChecked` and asserting `EnableRealTimeSync`. |
+| **Path A (Building)** | Accessible UI properties present. | Inspect UI tree using Accessibility Insights to confirm `AutomationProperties.Name`. |
+| **Path B (Not Building)** | XML Doc comment added to `SettingsService`. | Code review / API documentation build verification (`dotnet build /p:GenerateDocumentationFile=true`). |
+| **Path B (Not Building)** | No unmapped or dead UI code in `SettingsWindow`. | Static code analysis check ensuring no orphaned binding references exist. |
+
+---
+

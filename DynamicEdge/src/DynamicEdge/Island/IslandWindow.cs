@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using Windows.UI.Composition;
 using Windows.UI.Composition.Desktop;
 using DynamicEdge.Interop;
+using DynamicEdge.Settings;
 using DynamicEdge.Theme;
 
 namespace DynamicEdge.Island;
@@ -21,7 +22,10 @@ internal enum IslandWidget
 {
     Media,
     Timer,
-    Clipboard
+    Clipboard,
+    QuickLaunch,
+    Battery,
+    QuickControls
 }
 
 /// <summary>
@@ -77,6 +81,28 @@ internal sealed class IslandWindow : IDisposable
     private static readonly IntPtr TimerPeek = new(2);
     private static readonly IntPtr TimerGrace = new(3);
     private static readonly IntPtr TimerPoll = new(4);
+    private static readonly IntPtr TimerFullscreenPoll = new(6);
+    private const uint FullscreenPollIntervalMs = 1500;
+
+    /// <summary>
+    /// True while a Direct3D exclusive-fullscreen app or a presentation is active and
+    /// SuppressInFullscreen is on. Deliberately physically hides the HWND
+    /// (ShowWindow(SW_HIDE)) rather than reusing IslandState.Hidden's zero-size
+    /// animation: a topmost window that still EXISTS and is WS_VISIBLE - even sized to
+    /// nothing - can still force DWM out of Independent Flip / MPO into composited mode
+    /// for whatever fullscreen D3D app is running underneath, costing it real frame
+    /// latency regardless of how small its content is. True suppression means the HWND
+    /// itself stops being visible, not just small.
+    /// </summary>
+    private bool _fullscreenSuppressed;
+
+    /// <summary>Only the two states that unambiguously mean "an exclusive fullscreen
+    /// surface or presentation is on screen." QUNS_BUSY is deliberately excluded - a
+    /// user who has merely turned on Focus Assist should not have the island vanish out
+    /// from under them with no visual cause.</summary>
+    private static bool IsFullscreenState(Win32.QUERY_USER_NOTIFICATION_STATE state) =>
+        state is Win32.QUERY_USER_NOTIFICATION_STATE.QUNS_RUNNING_D3D_FULL_SCREEN
+              or Win32.QUERY_USER_NOTIFICATION_STATE.QUNS_PRESENTATION_MODE;
 
     private IntPtr _hwnd;
     private Win32.WndProcDelegate _wndProc = null!;  // must outlive the window: GC would dangle the thunk
@@ -103,6 +129,17 @@ internal sealed class IslandWindow : IDisposable
     private ContainerVisual _root = null!;
     private ShapeVisual _shapeHost = null!;
     private CompositionRoundedRectangleGeometry _geometry = null!;
+    private CompositionColorBrush _rimBrush = null!;
+
+    // "Live Activity" ambient glow: while Collapsed, the hairline itself breathes a soft
+    // tint when something is running in the background (media playing, timer counting
+    // down) instead of sitting visually inert - the same idea as iOS's Dynamic Island
+    // glowing for an ongoing background activity even when nothing is being touched.
+    // Deliberately implemented as the STROKE color pulsing, not the fill: the fill stays
+    // the same dark glass surface in every state, so the card's base appearance never
+    // changes just because something happens to be playing.
+    private bool _mediaActive;
+    private bool _timerActive;
 
     private float _dpiScale = 1f;
     private Win32.RECT _monitorBounds;
@@ -125,8 +162,70 @@ internal sealed class IslandWindow : IDisposable
     private float _targetHeight;
     private float _targetRadius;
 
+    private SettingsService? _settings;
+
+    /// <summary>
+    /// Wires a live SettingsService in. Called once from Program.cs after both this
+    /// window and the settings service exist. Everything that reads settings below falls
+    /// back to the compiled-in defaults if this is never called, so the island is fully
+    /// functional even before Settings exists in the object graph - which matters because
+    /// Show() runs (and needs a working Collapsed state) before Program.cs gets around to
+    /// constructing SettingsService.
+    /// </summary>
+    public void AttachSettings(SettingsService settings)
+    {
+        _settings = settings;
+        settings.Changed += OnSettingsChanged;
+    }
+
+    /// <summary>Re-applies live so a Settings change is visible immediately rather than
+    /// waiting for the next natural state transition - e.g. dragging the hairline
+    /// thickness slider should resize the actual hairline in real time.</summary>
+    private void OnSettingsChanged()
+    {
+        if (_state == IslandState.Collapsed)
+            ApplyState(IslandState.Collapsed, ActivePreset);
+    }
+
+    /// <summary>The single user-selected "feel" applied to every hover-driven transition
+    /// (peek, expand, retract, widget-switch reflow). The emergency Alt+H hide/show and
+    /// DPI/monitor re-layout jumps deliberately do NOT use this - see their call sites.</summary>
+    /// <summary>Reduce Motion overrides AnimationPresetName entirely - it is a distinct
+    /// accessibility/preference knob, not just "pick the Instant preset," since a user
+    /// could still want Instant available as a selectable feel while ALSO wanting a
+    /// hard, unconditional override switch.</summary>
+    private SpringPreset ActivePreset =>
+        _settings?.ReduceMotionEnabled == true ? SpringPreset.Instant : (_settings?.ActivePreset ?? SpringPreset.Gentle);
+
+    /// <summary>Idle hairline thickness, read fresh every time the Collapsed target size
+    /// is computed - so a Settings slider change takes effect on the very next geometry
+    /// pass, not just at construction time.</summary>
+    private float HairlineThicknessPx => _settings?.HairlineThicknessPx ?? Tokens.HairlineThickness;
+
     public IslandState State => _state;
     public IslandWidget Widget => _widget;
+    public bool IsPinned => _state == IslandState.Pinned;
+
+    /// <summary>
+    /// Wired to each widget's pin button. Toggles between Pinned (never auto-retracts,
+    /// even on mouse leave - see OnMouseLeave's Pinned check) and Expanded. The Pinned
+    /// state and its auto-retract exemption already existed in the state machine from
+    /// Phase 1; nothing ever called this until now, which meant every widget's pin
+    /// button was a dead click with no wired handler behind it.
+    /// </summary>
+    /// <summary>Toggles between Hidden and Collapsed instantly - the escape hotkey's
+    /// behavior, now also shared by the tray icon's left-click and "Show/Hide Island"
+    /// menu item so both entry points do exactly the same thing.</summary>
+    public void ToggleVisibility() =>
+        ApplyState(_state == IslandState.Hidden ? IslandState.Collapsed : IslandState.Hidden, SpringPreset.Instant);
+
+    public void TogglePin()
+    {
+        if (_state == IslandState.Pinned)
+            ApplyState(IslandState.Expanded, ActivePreset);
+        else if (_state is IslandState.Expanded or IslandState.Peeking)
+            ApplyState(IslandState.Pinned, ActivePreset);
+    }
 
     /// <summary>
     /// Fires once a transition's spring is expected to have settled at its final state,
@@ -158,7 +257,7 @@ internal sealed class IslandWindow : IDisposable
         switch (state)
         {
             case IslandState.Collapsed or IslandState.Hidden:
-                w = Tokens.HairlineWidth; h = state == IslandState.Hidden ? 0f : Tokens.HairlineThickness;
+                w = Tokens.HairlineWidth; h = state == IslandState.Hidden ? 0f : HairlineThicknessPx;
                 break;
             default:
                 (w, h) = SizeForWidget(widget);
@@ -183,6 +282,7 @@ internal sealed class IslandWindow : IDisposable
         InitComposition();
         ApplyState(IslandState.Collapsed, SpringPreset.Instant);
         Win32.ShowWindow(_hwnd, Win32.SW_SHOWNOACTIVATE);
+        Win32.SetTimer(_hwnd, TimerFullscreenPoll, FullscreenPollIntervalMs, IntPtr.Zero);
     }
 
     // ------------------------------------------------------------------ window
@@ -354,7 +454,25 @@ internal sealed class IslandWindow : IDisposable
             (Tokens.HairlineThickness + Tokens.TopOverhang) * _dpiScale);
 
         var shape = _compositor.CreateSpriteShape(_geometry);
-        shape.FillBrush = _compositor.CreateColorBrush(Tokens.Surface);
+
+        // Vertical two-stop gradient rather than a flat fill: a barely-lighter top edge
+        // reads as a lit glass surface instead of a flat cutout, at the two-color extreme
+        // that stays legible even on a 5px hairline (a wider gradient band would just
+        // look like banding at that thickness).
+        var fillGradient = _compositor.CreateLinearGradientBrush();
+        fillGradient.StartPoint = new Vector2(0, 0);
+        fillGradient.EndPoint = new Vector2(0, 1);
+        fillGradient.ColorStops.Add(_compositor.CreateColorGradientStop(0f, Tokens.SurfaceHighlight));
+        fillGradient.ColorStops.Add(_compositor.CreateColorGradientStop(1f, Tokens.Surface));
+        shape.FillBrush = fillGradient;
+
+        // Rim light: a hairline stroke that pulses to an accent tint for the ambient
+        // "something is running" glow (see SetMediaActive/SetTimerActive) and otherwise
+        // sits at a faint, quiescent white.
+        _rimBrush = _compositor.CreateColorBrush(Tokens.RimLightBase);
+        shape.StrokeBrush = _rimBrush;
+        shape.StrokeThickness = MathF.Max(1f, 1.25f * _dpiScale);
+
         _shapeHost.Shapes.Add(shape);
 
         StartOffsetExpression();
@@ -390,6 +508,9 @@ internal sealed class IslandWindow : IDisposable
     {
         IslandWidget.Timer => (Tokens.TimerWidth, Tokens.TimerHeight),
         IslandWidget.Clipboard => (Tokens.ClipboardWidth, Tokens.ClipboardHeight),
+        IslandWidget.QuickLaunch => (Tokens.QuickLaunchWidth, Tokens.QuickLaunchHeight),
+        IslandWidget.Battery => (Tokens.BatteryWidth, Tokens.BatteryHeight),
+        IslandWidget.QuickControls => (Tokens.QuickControlsWidth, Tokens.QuickControlsHeight),
         _ => (Tokens.MediaWidth, Tokens.MediaHeight)
     };
 
@@ -398,13 +519,54 @@ internal sealed class IslandWindow : IDisposable
         if (_widget == widget) return;
         _widget = widget;
         EnsureWindowWidthFor(widget);
+
         if (_state is IslandState.Expanded or IslandState.Pinned)
-            ApplyState(_state, SpringPreset.Standard);
+        {
+            ApplyState(_state, ActivePreset);
+            ReconcileCursorAfterResize();
+        }
+    }
+
+    /// <summary>
+    /// Switching to a narrower widget (e.g. Media's 1013px card to Battery's 450px one)
+    /// can leave a stationary cursor outside the newly-resized card's bounds - the card
+    /// shrank out from under it. Left alone, whichever content window used to be under
+    /// the cursor reports a real MouseLeave for its old, wider bounds, which arms the
+    /// normal retract-grace timer and the island collapses immediately after a switch
+    /// the user just deliberately triggered (via chevron click or scroll) - caught by
+    /// exercising exactly this: paging from a wide widget to a narrower one with the
+    /// cursor sitting still near the old card's edge.
+    ///
+    /// The fix is not to unconditionally cancel the retract (that would leave the
+    /// island stuck open forever if the cursor genuinely is outside and never moves
+    /// again - no future real MouseLeave would fire for bounds the cursor was never
+    /// inside). Instead: check the cursor against the NEW target silhouette right now.
+    /// Inside -> cancel any pending retract, matching NotifyExternalMouseEnter. Outside
+    /// -> arm a FRESH full grace window rather than trust whatever partially-elapsed
+    /// (or already-fired) timer state existed before the resize.
+    /// </summary>
+    private void ReconcileCursorAfterResize()
+    {
+        if (!Win32.GetCursorPos(out var p)) return;
+
+        var local = p;
+        Win32.ScreenToClient(_hwnd, ref local);
+
+        Win32.KillTimer(_hwnd, TimerGrace);
+
+        if (HitTest(local.X, local.Y)) return;
+
+        if (_state != IslandState.Pinned)
+            Win32.SetTimer(_hwnd, TimerGrace, (uint)RetractGraceMs, IntPtr.Zero);
     }
 
     /// <summary>Paging order for the left/right chevrons. Append new widgets here as
     /// they're built (Clipboard shelf is next) rather than in each content window.</summary>
-    private static readonly IslandWidget[] WidgetOrder = { IslandWidget.Media, IslandWidget.Timer, IslandWidget.Clipboard };
+    private static readonly IslandWidget[] WidgetOrder =
+    {
+        IslandWidget.Media, IslandWidget.Timer, IslandWidget.Clipboard,
+        IslandWidget.QuickLaunch, IslandWidget.Battery, IslandWidget.QuickControls
+    };
 
     public void NextWidget() => SetWidget(WidgetOrder[(Array.IndexOf(WidgetOrder, _widget) + 1) % WidgetOrder.Length]);
     public void PreviousWidget() => SetWidget(WidgetOrder[(Array.IndexOf(WidgetOrder, _widget) - 1 + WidgetOrder.Length) % WidgetOrder.Length]);
@@ -412,6 +574,7 @@ internal sealed class IslandWindow : IDisposable
     private void ApplyState(IslandState state, SpringPreset preset)
     {
         _state = state;
+        RefreshAmbientGlow(); // stop pulsing the instant it leaves Collapsed, (re)start it the instant it returns
 
         float w, h, r;
         switch (state)
@@ -425,7 +588,7 @@ internal sealed class IslandWindow : IDisposable
 
             case IslandState.Collapsed:
                 w = Tokens.HairlineWidth;
-                h = Tokens.HairlineThickness;
+                h = HairlineThicknessPx;
                 r = Tokens.CornerRadiusCollapsed;
                 SetClickThrough(passthrough: true, enablePoll: true);
                 break;
@@ -481,6 +644,58 @@ internal sealed class IslandWindow : IDisposable
         corner.Period = preset.Period;
         corner.FinalValue = new Vector2(radius);
         _geometry.StartAnimation("CornerRadius", corner);
+    }
+
+    /// <summary>Call whenever the media widget's playback status changes. Only the
+    /// Playing/not-Playing edge matters here, not every snapshot refresh.</summary>
+    public void SetMediaActive(bool isPlaying)
+    {
+        if (_mediaActive == isPlaying) return;
+        _mediaActive = isPlaying;
+        RefreshAmbientGlow();
+    }
+
+    /// <summary>Call whenever the timer/stopwatch engine's running state changes.</summary>
+    public void SetTimerActive(bool isRunning)
+    {
+        if (_timerActive == isRunning) return;
+        _timerActive = isRunning;
+        RefreshAmbientGlow();
+    }
+
+    /// <summary>
+    /// Starts or stops the hairline's breathing rim-light based on (state == Collapsed)
+    /// AND at least one background activity flag. Media takes priority over the timer
+    /// when both are true - there is nowhere for two simultaneous tints to go on a single
+    /// 5px stroke, and playback is the more common of the two long-running activities.
+    /// Pulses only while Collapsed: while Peeking/Expanded/Pinned the real widget content
+    /// already shows this information directly, so a glowing rim behind it would be both
+    /// redundant and, since a content window sits on top then, invisible anyway.
+    /// </summary>
+    private void RefreshAmbientGlow()
+    {
+        Windows.UI.Color? tint = _mediaActive ? Tokens.AccentMint
+            : _timerActive ? Tokens.AccentBlue
+            : null;
+
+        if (tint is { } t && _state == IslandState.Collapsed)
+        {
+            var low = Windows.UI.Color.FromArgb(40, t.R, t.G, t.B);
+            var high = Windows.UI.Color.FromArgb(190, t.R, t.G, t.B);
+
+            var pulse = _compositor.CreateColorKeyFrameAnimation();
+            pulse.InsertKeyFrame(0f, low);
+            pulse.InsertKeyFrame(0.5f, high);
+            pulse.InsertKeyFrame(1f, low);
+            pulse.Duration = TimeSpan.FromMilliseconds(1800);
+            pulse.IterationBehavior = AnimationIterationBehavior.Forever;
+            _rimBrush.StartAnimation("Color", pulse);
+        }
+        else
+        {
+            _rimBrush.StopAnimation("Color");
+            _rimBrush.Color = Tokens.RimLightBase;
+        }
     }
 
     /// <summary>
@@ -591,6 +806,18 @@ internal sealed class IslandWindow : IDisposable
                 OnMouseLeave();
                 return IntPtr.Zero;
 
+            case Win32.WM_MOUSEWHEEL:
+            {
+                // Only reachable while Peeking (before a content window covers the
+                // island) - see MediaContentWindow/TimerContentWindow/etc. for the
+                // equivalent forward once a widget is actually Expanded and its own
+                // window sits on top and receives the real wheel messages instead.
+                int delta = unchecked((short)((long)wParam >> 16));
+                if (delta < 0) NextWidget();
+                else if (delta > 0) PreviousWidget();
+                return IntPtr.Zero;
+            }
+
             case Win32.WM_LBUTTONDOWN:
                 // Only reachable during Peeking: once a widget is Expanded/Pinned, its
                 // content window (a separate, higher WPF window - see Media/Timer
@@ -600,7 +827,7 @@ internal sealed class IslandWindow : IDisposable
                 if (_state == IslandState.Peeking)
                 {
                     Win32.KillTimer(_hwnd, TimerPeek);
-                    ApplyState(IslandState.Expanded, SpringPreset.Snappy);
+                    ApplyState(IslandState.Expanded, ActivePreset);
                 }
                 return IntPtr.Zero;
 
@@ -610,8 +837,7 @@ internal sealed class IslandWindow : IDisposable
 
             case Win32.WM_HOTKEY:
                 if (wParam.ToInt32() == Win32.HotkeyIdToggle)
-                    ApplyState(_state == IslandState.Hidden ? IslandState.Collapsed : IslandState.Hidden,
-                        SpringPreset.Instant);
+                    ToggleVisibility();
                 return IntPtr.Zero;
 
             case Win32.WM_DPICHANGED:
@@ -645,7 +871,7 @@ internal sealed class IslandWindow : IDisposable
         Win32.KillTimer(_hwnd, TimerGrace);
 
         if (_state == IslandState.Collapsed)
-            Win32.SetTimer(_hwnd, TimerDwell, InteractionTiming.DwellMs, IntPtr.Zero);
+            Win32.SetTimer(_hwnd, TimerDwell, (uint)DwellMs, IntPtr.Zero);
     }
 
     private void OnMouseLeave()
@@ -655,8 +881,17 @@ internal sealed class IslandWindow : IDisposable
 
         if (_state == IslandState.Pinned) return;
 
-        Win32.SetTimer(_hwnd, TimerGrace, InteractionTiming.RetractGraceMs, IntPtr.Zero);
+        // "Auto-Collapse to Thin Line Strip" OFF: never arm the retract timer at all, so
+        // whatever is currently open (Peeking or Expanded) simply stays that way until the
+        // user explicitly does something else - Pin's per-session hold generalized into a
+        // standing default rather than a one-off.
+        if (_settings?.AutoCollapseEnabled == false) return;
+
+        Win32.SetTimer(_hwnd, TimerGrace, (uint)RetractGraceMs, IntPtr.Zero);
     }
+
+    private int DwellMs => _settings?.DwellMs ?? InteractionTiming.DwellMs;
+    private int RetractGraceMs => _settings?.RetractGraceMs ?? InteractionTiming.RetractGraceMs;
 
     /// <summary>
     /// Widgets are only content-window-covered while Expanded/Pinned - exactly the
@@ -684,7 +919,19 @@ internal sealed class IslandWindow : IDisposable
         // All four timers are Win32 WM_TIMER, so callbacks arrive on the UI thread and
         // can touch composition directly. A System.Threading.Timer here would fire on a
         // threadpool thread and would need marshalling back to the DispatcherQueue.
-        if (id == TimerPoll)
+        if (id == TimerFullscreenPoll)
+        {
+            bool shouldSuppress = _settings?.SuppressInFullscreen != false
+                && Win32.SHQueryUserNotificationState(out var uns) == 0
+                && IsFullscreenState(uns);
+
+            if (shouldSuppress != _fullscreenSuppressed)
+            {
+                _fullscreenSuppressed = shouldSuppress;
+                Win32.ShowWindow(_hwnd, shouldSuppress ? Win32.SW_HIDE : Win32.SW_SHOWNOACTIVATE);
+            }
+        }
+        else if (id == TimerPoll)
         {
             if (_state != IslandState.Collapsed) { Win32.KillTimer(_hwnd, TimerPoll); return; }
             if (!Win32.GetCursorPos(out var p)) return;
@@ -696,7 +943,7 @@ internal sealed class IslandWindow : IDisposable
                 // Cursor is over the hairline. Turn off click-through so real mouse
                 // messages start flowing, then proceed exactly as OnMouseMove would.
                 SetClickThrough(passthrough: false, enablePoll: false);
-                Win32.SetTimer(_hwnd, TimerDwell, InteractionTiming.DwellMs, IntPtr.Zero);
+                Win32.SetTimer(_hwnd, TimerDwell, (uint)DwellMs, IntPtr.Zero);
             }
         }
         else if (id == TimerDwell)
@@ -704,7 +951,7 @@ internal sealed class IslandWindow : IDisposable
             Win32.KillTimer(_hwnd, TimerDwell);
             if (_state == IslandState.Collapsed)
             {
-                ApplyState(IslandState.Peeking, SpringPreset.Gentle);
+                ApplyState(IslandState.Peeking, ActivePreset);
                 Win32.SetTimer(_hwnd, TimerPeek, InteractionTiming.PeekToExpandMs, IntPtr.Zero);
             }
         }
@@ -712,7 +959,7 @@ internal sealed class IslandWindow : IDisposable
         {
             Win32.KillTimer(_hwnd, TimerPeek);
             if (_state == IslandState.Peeking)
-                ApplyState(IslandState.Expanded, SpringPreset.Snappy);
+                ApplyState(IslandState.Expanded, ActivePreset);
         }
         else if (id == TimerSettle)
         {
@@ -737,7 +984,7 @@ internal sealed class IslandWindow : IDisposable
             }
 
             if (_state != IslandState.Pinned)
-                ApplyState(IslandState.Collapsed, SpringPreset.Standard);
+                ApplyState(IslandState.Collapsed, ActivePreset);
         }
     }
 
@@ -772,6 +1019,7 @@ internal sealed class IslandWindow : IDisposable
             Win32.KillTimer(_hwnd, TimerPeek);
             Win32.KillTimer(_hwnd, TimerGrace);
             Win32.KillTimer(_hwnd, TimerSettle);
+            Win32.KillTimer(_hwnd, TimerFullscreenPoll);
             Win32.DestroyWindow(_hwnd);
             _hwnd = IntPtr.Zero;
         }

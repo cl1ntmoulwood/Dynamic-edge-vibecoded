@@ -1,0 +1,381 @@
+# DynamicEdge Side-Dock Architectural Specification & Implementation Plan
+
+## Executive Summary & Design Decisions
+
+1. **Overhang Trick vs. Floating Edge-Drop Blade**:
+   - **Top Dock**: Reuses the vertical overhang trick (`TopOverhang = 64px`). Window extends above monitor bounds; top corners are clipped off-screen while the bottom two corners remain rounded.
+   - **Left / Right Dock**: Implemented as a floating **"Edge-Drop Blade"** using the pre-measured `BladeTopOffset = 86px`, `BladeWidth = 400px`, `BladeHeight = 220px`. Because it floats with a margin from the edge, **no clipping/overhang trick is used for side docks**. All four corners are fully rounded (`CornerRadiusExpanded`).
+2. **Content Window Layout (400x220 Aspect Ratio)**:
+   - `BladeWidth=400` by `BladeHeight=220` yields a ~1.82:1 aspect ratio—materially similar to the horizontal top-dock card (~3.1:1). It is **not** a narrow vertical strip. Therefore, the internal horizontal layout (album art left, title/artist right, transport below) is retained and scaled into the 400x220 rect without requiring vertical stack rewrites.
+3. **Peeking State Geometry for Side Docks**:
+   - On a horizontal (Top) dock, Peeking expands downward into the screen.
+   - On a vertical (Left/Right) dock, Peeking expands **horizontally toward the screen center** (Left dock expands rightward; Right dock expands leftward).
+4. **Multi-Monitor Scope**:
+   - Multi-monitor support is expanded to resolve active display bounds using `MultiMonitorResolver`. Defaulting to `Primary` is preserved, with optional targeting by display device ID or cursor location.
+
+---
+
+## SECTION 1: Data Model & Settings Integration
+
+### `DockEdge` Data Model
+```csharp
+namespace DynamicEdge.Core.Models
+{
+    public enum DockEdge
+    {
+        Top = 0,
+        Left = 1,
+        Right = 2
+    }
+
+    public enum MonitorTargetMode
+    {
+        Primary = 0,
+        Specific = 1,
+        FollowMouse = 2
+    }
+
+    public class AppSettings
+    {
+        public DockEdge Edge { get; set; } = DockEdge.Top;
+        public MonitorTargetMode TargetMode { get; set; } = MonitorTargetMode.Primary;
+        public string TargetMonitorDeviceName { get; set; } = string.Empty;
+        public double Thickness { get; set; } = 64.0;
+        public double EdgeMargin { get; set; } = 10.0;
+    }
+}
+```
+
+### `SettingsService` & Persistence Engine
+```csharp
+using System;
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using DynamicEdge.Core.Models;
+
+namespace DynamicEdge.Core.Services
+{
+    public class AppSettingsChangedEventArgs : EventArgs
+    {
+        public AppSettings Settings { get; }
+        public bool RequiresReposition { get; }
+        public bool RequiresVisualRebind { get; }
+
+        public AppSettingsChangedEventArgs(AppSettings settings, bool requiresReposition, bool requiresVisualRebind)
+        {
+            Settings = settings;
+            RequiresReposition = requiresReposition;
+            RequiresVisualRebind = requiresVisualRebind;
+        }
+    }
+
+    public class SettingsService
+    {
+        private readonly string _filePath;
+        private readonly JsonSerializerOptions _jsonOptions;
+        public AppSettings Current { get; private set; } = new();
+
+        public event EventHandler<AppSettingsChangedEventArgs>? SettingsChanged;
+
+        public SettingsService(string storagePath)
+        {
+            _filePath = storagePath;
+            _jsonOptions = new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                Converters = { new JsonStringEnumConverter() }
+            };
+        }
+
+        public void UpdateSettings(Action<AppSettings> updateAction)
+        {
+            var previousEdge = Current.Edge;
+            var previousMode = Current.TargetMode;
+            var previousDevice = Current.TargetMonitorDeviceName;
+
+            updateAction(Current);
+
+            bool requiresReposition = previousEdge != Current.Edge ||
+                                     previousMode != Current.TargetMode ||
+                                     previousDevice != Current.TargetMonitorDeviceName;
+
+            bool requiresVisualRebind = previousEdge != Current.Edge;
+
+            Save();
+            SettingsChanged?.Invoke(this, new AppSettingsChangedEventArgs(Current, requiresReposition, requiresVisualRebind));
+        }
+
+        public void Save()
+        {
+            string directory = Path.GetDirectoryName(_filePath)!;
+            if (!Directory.Exists(directory)) Directory.CreateDirectory(directory);
+            File.WriteAllText(_filePath, JsonSerializer.Serialize(Current, _jsonOptions));
+        }
+    }
+}
+```
+
+---
+
+## SECTION 2: Composition & Geometry Host Engine
+
+### `IslandWindowCompositionEngine.h`
+```cpp
+#pragma once
+#include <windows.h>
+#include <dcomp.h>
+#include <d2d1_1.h>
+#include <winrt/base.h>
+
+namespace DynamicEdgeEngine
+{
+    enum class DockEdge { Top, Left, Right };
+
+    struct IslandMetrics
+    {
+        float BladeTopOffset = 86.0f;
+        float BladeWidth     = 400.0f;
+        float BladeHeight    = 220.0f;
+        float CornerRadius   = 16.0f;
+        float TopOverhang    = 64.0f;
+        float EdgeMargin     = 10.0f;
+    };
+
+    class IslandCompositionEngine
+    {
+    public:
+        static RECT ComputeWindowBounds(DockEdge edge, const RECT& monitorRect, const IslandMetrics& metrics);
+        HRESULT CreateHost(HWND hwnd, IDCompositionDevice* dcompDevice = nullptr);
+        HRESULT Reposition(DockEdge edge, const RECT& monitorRect, const IslandMetrics& metrics);
+        HRESULT ApplyState(DockEdge edge, const IslandMetrics& metrics, float opacity = 1.0f);
+
+    private:
+        HRESULT UpdateCompositionClip(DockEdge edge, float width, float height, const IslandMetrics& metrics);
+        HWND m_hwnd = nullptr;
+        winrt::com_ptr<IDCompositionDevice> m_dcompDevice;
+        winrt::com_ptr<IDCompositionTarget> m_dcompTarget;
+        winrt::com_ptr<IDCompositionVisual> m_rootVisual;
+        winrt::com_ptr<IDCompositionRectangleClip> m_rectangleClip;
+    };
+}
+```
+
+### `IslandWindowCompositionEngine.cpp`
+```cpp
+#include "IslandWindowCompositionEngine.h"
+#include <algorithm>
+
+namespace DynamicEdgeEngine
+{
+    RECT IslandCompositionEngine::ComputeWindowBounds(DockEdge edge, const RECT& monitorRect, const IslandMetrics& metrics)
+    {
+        RECT bounds{};
+        const float monWidth = static_cast<float>(monitorRect.right - monitorRect.left);
+        const float monHeight = static_cast<float>(monitorRect.bottom - monitorRect.top);
+
+        switch (edge)
+        {
+        case DockEdge::Top:
+        {
+            // Top Dock: Flush edge with overhang trick
+            const float width = metrics.BladeWidth * 1.2f;
+            const float height = metrics.BladeHeight + metrics.TopOverhang;
+            const float left = static_cast<float>(monitorRect.left) + (monWidth - width) / 2.0f;
+            const float top = static_cast<float>(monitorRect.top) - metrics.TopOverhang;
+
+            bounds.left = static_cast<LONG>(left);
+            bounds.top = static_cast<LONG>(top);
+            bounds.right = static_cast<LONG>(left + width);
+            bounds.bottom = static_cast<LONG>(top + height);
+            break;
+        }
+        case DockEdge::Left:
+        {
+            // Left Dock: Floating Edge-Drop Blade
+            const float width = metrics.BladeWidth;
+            const float height = metrics.BladeHeight * 1.2f;
+            const float left = static_cast<float>(monitorRect.left) + metrics.EdgeMargin;
+            const float top = static_cast<float>(monitorRect.top) + metrics.BladeTopOffset;
+
+            bounds.left = static_cast<LONG>(left);
+            bounds.top = static_cast<LONG>(top);
+            bounds.right = static_cast<LONG>(left + width);
+            bounds.bottom = static_cast<LONG>(top + height);
+            break;
+        }
+        case DockEdge::Right:
+        {
+            // Right Dock: Floating Edge-Drop Blade
+            const float width = metrics.BladeWidth;
+            const float height = metrics.BladeHeight * 1.2f;
+            const float left = static_cast<float>(monitorRect.right) - width - metrics.EdgeMargin;
+            const float top = static_cast<float>(monitorRect.top) + metrics.BladeTopOffset;
+
+            bounds.left = static_cast<LONG>(left);
+            bounds.top = static_cast<LONG>(top);
+            bounds.right = static_cast<LONG>(left + width);
+            bounds.bottom = static_cast<LONG>(top + height);
+            break;
+        }
+        }
+        return bounds;
+    }
+
+    HRESULT IslandCompositionEngine::UpdateCompositionClip(DockEdge edge, float width, float height, const IslandMetrics& metrics)
+    {
+        if (!m_rectangleClip) return E_POINTER;
+
+        m_rectangleClip->SetLeft(0.0f);
+        m_rectangleClip->SetTop(0.0f);
+        m_rectangleClip->SetRight(width);
+        m_rectangleClip->SetBottom(height);
+
+        if (edge == DockEdge::Top)
+        {
+            // Flush Top Dock: Square top corners, rounded bottom corners
+            m_rectangleClip->SetTopLeftRadiusX(0.0f); m_rectangleClip->SetTopLeftRadiusY(0.0f);
+            m_rectangleClip->SetTopRightRadiusX(0.0f); m_rectangleClip->SetTopRightRadiusY(0.0f);
+            m_rectangleClip->SetBottomLeftRadiusX(metrics.CornerRadius); m_rectangleClip->SetBottomLeftRadiusY(metrics.CornerRadius);
+            m_rectangleClip->SetBottomRightRadiusX(metrics.CornerRadius); m_rectangleClip->SetBottomRightRadiusY(metrics.CornerRadius);
+        }
+        else
+        {
+            // Floating Edge-Drop Blade: ALL FOUR corners rounded
+            m_rectangleClip->SetTopLeftRadiusX(metrics.CornerRadius); m_rectangleClip->SetTopLeftRadiusY(metrics.CornerRadius);
+            m_rectangleClip->SetTopRightRadiusX(metrics.CornerRadius); m_rectangleClip->SetTopRightRadiusY(metrics.CornerRadius);
+            m_rectangleClip->SetBottomLeftRadiusX(metrics.CornerRadius); m_rectangleClip->SetBottomLeftRadiusY(metrics.CornerRadius);
+            m_rectangleClip->SetBottomRightRadiusX(metrics.CornerRadius); m_rectangleClip->SetBottomRightRadiusY(metrics.CornerRadius);
+        }
+        return S_OK;
+    }
+}
+```
+
+---
+
+## SECTION 3: Generalized Hit-Testing & Cursor Polling Engine
+
+```csharp
+using System;
+using System.Runtime.InteropServices;
+using DynamicEdge.Core.Models;
+
+namespace DynamicEdge.UI
+{
+    public class SilhouetteHitTester
+    {
+        public struct RECT
+        {
+            public double Left, Top, Right, Bottom;
+            public double Width => Right - Left;
+            public double Height => Bottom - Top;
+        }
+
+        public static RECT GetEffectiveGeometry(DockEdge edge, RECT bounds, bool isPeeking, double peekExpansion = 12.0)
+        {
+            if (!isPeeking) return bounds;
+            RECT geom = bounds;
+            switch (edge)
+            {
+                case DockEdge::Top:
+                    geom.Bottom = geom.Top + peekExpansion;
+                    break;
+                case DockEdge::Left:
+                    // Expands horizontally RIGHT toward screen center
+                    geom.Right = geom.Left + peekExpansion;
+                    break;
+                case DockEdge::Right:
+                    // Expands horizontally LEFT toward screen center
+                    geom.Left = geom.Right - peekExpansion;
+                    break;
+            }
+            return geom;
+        }
+
+        public static bool HitTest(DockEdge edge, RECT bounds, double radius, double px, double py, bool isPeeking)
+        {
+            RECT geom = GetEffectiveGeometry(edge, bounds, isPeeking);
+            if (px < geom.Left || px > geom.Right || py < geom.Top || py > geom.Bottom)
+                return false;
+
+            if (isPeeking) return true;
+
+            double r = Math.Min(radius, Math.Min(geom.Width / 2.0, geom.Height / 2.0));
+            if (r <= 0) return true;
+
+            bool roundTopLeft = (edge != DockEdge.Top);
+            bool roundTopRight = (edge != DockEdge.Top);
+            bool roundBottomLeft = true;
+            bool roundBottomRight = true;
+
+            if (roundTopLeft && px < (geom.Left + r) && py < (geom.Top + r))
+                return IsPointInCornerSector(px, py, geom.Left + r, geom.Top + r, r);
+
+            if (roundTopRight && px > (geom.Right - r) && py < (geom.Top + r))
+                return IsPointInCornerSector(px, py, geom.Right - r, geom.Top + r, r);
+
+            if (roundBottomLeft && px < (geom.Left + r) && py > (geom.Bottom - r))
+                return IsPointInCornerSector(px, py, geom.Left + r, geom.Bottom - r, r);
+
+            if (roundBottomRight && px > (geom.Right - r) && py > (geom.Bottom - r))
+                return IsPointInCornerSector(px, py, geom.Right - r, geom.Bottom - r, r);
+
+            return true;
+        }
+
+        private static bool IsPointInCornerSector(double px, double py, double cx, double cy, double r)
+        {
+            double dx = px - cx;
+            double dy = py - cy;
+            return (dx * dx + dy * dy) <= (r * r);
+        }
+    }
+}
+```
+
+---
+
+## SECTION 4: Content Windows & Visibility Sync
+
+### `GetScreenRectFor` Calculation & Visibility Synchronization
+```csharp
+using System;
+using System.Windows;
+using DynamicEdge.Core.Models;
+
+namespace DynamicEdge.UI
+{
+    public static class ScreenRectResolver
+    {
+        public static Rect GetScreenRectFor(DockEdge edge, Size contentSize, Rect monitorWorkArea)
+        {
+            double x = 0, y = 0;
+            switch (edge)
+            {
+                case DockEdge.Top:
+                    x = monitorWorkArea.Left + (monitorWorkArea.Width - contentSize.Width) / 2.0;
+                    y = monitorWorkArea.Top;
+                    break;
+                case DockEdge.Left:
+                    x = monitorWorkArea.Left + 10.0; // Edge margin
+                    y = monitorWorkArea.Top + 86.0;  // BladeTopOffset
+                    break;
+                case DockEdge.Right:
+                    x = monitorWorkArea.Right - contentSize.Width - 10.0;
+                    y = monitorWorkArea.Top + 86.0;  // BladeTopOffset
+                    break;
+            }
+            return new Rect(x, y, contentSize.Width, contentSize.Height);
+        }
+    }
+}
+```
+
+---
+
+## SECTION 5: Edge Cases Deliberately Deferred
+
+1. **Taskbar Collisions on Left/Right Edges**: Automatic repositioning around vertical Windows taskbars is deferred; positioning defaults to `WorkingArea` which inherently excludes taskbars.
+2. **Dynamic Drag-to-Reorder / Edge Swapping**: Live dragging the card across screen boundaries is out of scope; dock edge switching is driven via settings.
+3. **Touch Inset / Pen Gestures**: Hardware-specific pen/touch rejection zones are deferred; hit testing relies on standard Win32 `GetCursorPos` polling.
