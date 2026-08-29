@@ -262,12 +262,14 @@ internal sealed class TimerContentWindow : Window
 
     private void OnTimerCompleted()
     {
-        // No packaged app identity here, so a full Action Center toast (ToastNotification
-        // via Windows.UI.Notifications) needs either MSIX packaging or manual AppUserModelID
-        // + COM activator registration - real work deferred rather than half-implemented.
-        // A system sound plus forcing the island open is a genuine, working notification
-        // in the meantime, not a placeholder.
-        System.Media.SystemSounds.Exclamation.Play();
+        // Real Action Center toast via manual AppUserModelID + Start Menu shortcut
+        // registration (see Notifications/AppIdentity.cs and ToastService.cs) - no
+        // MSIX packaging needed. TryShow degrades gracefully (returns false) on any
+        // failure - disabled notifications, a stale registration, an older Windows
+        // build - so the sound is still played as a genuine fallback, not a redundant
+        // double-notification path.
+        if (!Notifications.ToastService.TryShow("Timer complete", $"Your {FormatTimer(_engine.TimerDuration)} countdown has finished"))
+            System.Media.SystemSounds.Exclamation.Play();
 
         if (_island.State is not (IslandState.Expanded or IslandState.Pinned))
         {

@@ -29,6 +29,11 @@ internal static class Program
         // second pump and no cross-thread marshalling.
         CompositionInterop.EnsureDispatcherQueue();
 
+        // Before anything else touches Windows.UI.Notifications: registers the AUMID
+        // and Start Menu shortcut Action Center requires from an unpackaged app before
+        // it will show a toast at all. See Notifications/AppIdentity.cs.
+        DynamicEdge.Notifications.ToastService.Initialize();
+
         var app = new Application
         {
             // The island is the app. There is no main window to close.

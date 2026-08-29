@@ -388,7 +388,7 @@ internal sealed class SettingsWindow : Window
                    "- Top gap offset is not implemented; the island is always flush to the screen edge.\n" +
                    "- Quiet Feed Mode and Silent/Dormant Mode have no automatic-popup system to suppress: this build only ever opens on hover or the escape hotkey, never on its own.\n" +
                    "- No second cosmetic theme exists; Reduce Motion (System & Startup) is the accessibility knob this build offers instead of a light/dark switch.\n" +
-                   "- Toast notifications use a system sound + forcing the island open rather than a native Action Center toast, which needs app packaging this build doesn't have."
+                   "- Timer completion attempts a real Action Center toast (AUMID + Start Menu shortcut registration, no MSIX packaging needed) and falls back to a system sound if that fails. Toast delivery could not be independently confirmed on the dev test machine - see Notifications/ToastService.cs for what was and wasn't verified. Clicking the toast has no special action either way - full click-to-activate needs a separate COM activator this build doesn't register."
         };
         stack.Children.Add(new Border
         {

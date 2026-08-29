@@ -347,6 +347,10 @@ internal static class Win32
     [DllImport("user32.dll", SetLastError = true)]
     public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
+    // ---- AppUserModelID (required for Action Center toasts from an unpackaged app) --
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    public static extern int SetCurrentProcessExplicitAppUserModelID([MarshalAs(UnmanagedType.LPWStr)] string AppID);
+
     // ---- lParam helpers ------------------------------------------------------
     public static int GetXLParam(IntPtr lParam) => unchecked((short)(long)lParam);
     public static int GetYLParam(IntPtr lParam) => unchecked((short)((long)lParam >> 16));
