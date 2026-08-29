@@ -124,6 +124,13 @@ internal static class Tokens
     public const float BatteryWidth = 450f;
     public const float BatteryHeight = 140f;
 
+    /// <summary>Quick Controls: Wi-Fi/Bluetooth/Airplane toggles, Power Plan switch,
+    /// brightness/volume sliders, Magnifier/Screen Recording shortcuts - a PC-relevant
+    /// subset of iOS's Control Center, requested directly rather than inferred from any
+    /// reference screenshot.</summary>
+    public const float QuickControlsWidth = 650f;
+    public const float QuickControlsHeight = 260f;
+
     // ---- Idle strip ----------------------------------------------------------
     /// <summary>Default hairline thickness. Exposed as a slider (reference default is 5px).</summary>
     public const float HairlineThickness = 5f;

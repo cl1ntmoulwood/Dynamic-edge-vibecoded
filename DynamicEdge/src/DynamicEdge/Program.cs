@@ -4,6 +4,7 @@ using DynamicEdge.Clipboard;
 using DynamicEdge.Interop;
 using DynamicEdge.Island;
 using DynamicEdge.Media;
+using DynamicEdge.QuickControls;
 using DynamicEdge.QuickLaunch;
 using DynamicEdge.Settings;
 using DynamicEdge.Timing;
@@ -112,6 +113,9 @@ internal static class Program
 
         var batteryWindow = new BatteryContentWindow(island);
         new System.Windows.Interop.WindowInteropHelper(batteryWindow).EnsureHandle();
+
+        var quickControlsWindow = new QuickControlsContentWindow(island);
+        new System.Windows.Interop.WindowInteropHelper(quickControlsWindow).EnsureHandle();
 
         return app.Run();
     }

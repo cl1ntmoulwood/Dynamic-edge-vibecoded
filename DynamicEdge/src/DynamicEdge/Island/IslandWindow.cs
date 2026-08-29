@@ -24,7 +24,8 @@ internal enum IslandWidget
     Timer,
     Clipboard,
     QuickLaunch,
-    Battery
+    Battery,
+    QuickControls
 }
 
 /// <summary>
@@ -509,6 +510,7 @@ internal sealed class IslandWindow : IDisposable
         IslandWidget.Clipboard => (Tokens.ClipboardWidth, Tokens.ClipboardHeight),
         IslandWidget.QuickLaunch => (Tokens.QuickLaunchWidth, Tokens.QuickLaunchHeight),
         IslandWidget.Battery => (Tokens.BatteryWidth, Tokens.BatteryHeight),
+        IslandWidget.QuickControls => (Tokens.QuickControlsWidth, Tokens.QuickControlsHeight),
         _ => (Tokens.MediaWidth, Tokens.MediaHeight)
     };
 
@@ -524,7 +526,10 @@ internal sealed class IslandWindow : IDisposable
     /// <summary>Paging order for the left/right chevrons. Append new widgets here as
     /// they're built (Clipboard shelf is next) rather than in each content window.</summary>
     private static readonly IslandWidget[] WidgetOrder =
-        { IslandWidget.Media, IslandWidget.Timer, IslandWidget.Clipboard, IslandWidget.QuickLaunch, IslandWidget.Battery };
+    {
+        IslandWidget.Media, IslandWidget.Timer, IslandWidget.Clipboard,
+        IslandWidget.QuickLaunch, IslandWidget.Battery, IslandWidget.QuickControls
+    };
 
     public void NextWidget() => SetWidget(WidgetOrder[(Array.IndexOf(WidgetOrder, _widget) + 1) % WidgetOrder.Length]);
     public void PreviousWidget() => SetWidget(WidgetOrder[(Array.IndexOf(WidgetOrder, _widget) - 1 + WidgetOrder.Length) % WidgetOrder.Length]);

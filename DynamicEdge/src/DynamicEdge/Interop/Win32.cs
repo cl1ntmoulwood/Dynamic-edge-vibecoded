@@ -312,6 +312,41 @@ internal static class Win32
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS lpSystemPowerStatus);
 
+    // ---- Synthetic keyboard input (SendInput) ----------------------------------
+    // Used only to simulate the Win+Alt+R Xbox Game Bar recording hotkey - there is no
+    // documented API to start/stop Game Bar recording directly, only the global hotkey.
+    public const int INPUT_KEYBOARD = 1;
+    public const uint KEYEVENTF_KEYUP = 0x0002;
+    public const ushort VK_LWIN = 0x5B;
+    public const ushort VK_MENU = 0x12;
+    public const ushort VK_R = 0x52;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct KEYBDINPUT
+    {
+        public ushort wVk;
+        public ushort wScan;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    public struct INPUT_UNION
+    {
+        [FieldOffset(0)] public KEYBDINPUT ki;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct INPUT
+    {
+        public int type;
+        public INPUT_UNION U;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
     // ---- lParam helpers ------------------------------------------------------
     public static int GetXLParam(IntPtr lParam) => unchecked((short)(long)lParam);
     public static int GetYLParam(IntPtr lParam) => unchecked((short)((long)lParam >> 16));

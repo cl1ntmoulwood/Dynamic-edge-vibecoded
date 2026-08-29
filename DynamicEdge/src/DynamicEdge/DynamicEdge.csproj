@@ -35,4 +35,13 @@
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- Laptop panel brightness has no non-WMI path on Windows - there is no direct
+         Win32/P/Invoke API for it outside the WmiMonitorBrightnessMethods class in the
+         root\wmi namespace. This is Microsoft's own first-party WMI wrapper, not a
+         third-party dependency, and is the narrowest available way to reach that one
+         piece of hardware state. -->
+    <PackageReference Include="System.Management" Version="7.0.2" />
+  </ItemGroup>
+
 </Project>

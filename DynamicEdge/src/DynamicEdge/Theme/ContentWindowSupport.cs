@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -107,4 +109,125 @@ internal static class ContentWindowSupport
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
         }
     };
+
+    /// <summary>A standalone pill toggle chip - label inside the pill, whole pill fills
+    /// solid when on. Distinct from SettingsWindow's private Toggle (a track+thumb
+    /// switch with an external label): this is for a ROW of independent quick-toggle
+    /// buttons (Wi-Fi / Bluetooth / Airplane Mode) where each one IS the control, not a
+    /// switch next to a settings row.</summary>
+    /// <summary>Returns the pill plus a Refresh action - needed because radio state
+    /// (Wi-Fi/Bluetooth) is loaded asynchronously and can also change from OUTSIDE this
+    /// app (the user's own Windows Settings), so the caller needs a way to re-render
+    /// after an async load or poll completes, not just after its own click handler.</summary>
+    public static (Border Pill, Action Refresh) PillToggle(string label, Func<bool> getter, Func<bool, Task> setter, Windows.UI.Color onColor)
+    {
+        var text = new TextBlock { Text = label, FontSize = 11, FontWeight = FontWeights.Medium };
+        var pill = new Border
+        {
+            CornerRadius = new CornerRadius(14), Padding = new Thickness(14, 7, 14, 7),
+            Margin = new Thickness(0, 0, 8, 0), Cursor = System.Windows.Input.Cursors.Hand, Child = text
+        };
+
+        void Render()
+        {
+            bool on = getter();
+            pill.Background = Brush(on ? onColor : Tokens.SurfaceRaised);
+            text.Foreground = Brush(on ? Tokens.TextOnAccent : Tokens.TextSecondary);
+        }
+
+        pill.MouseLeftButtonUp += async (_, _) => { await setter(!getter()); Render(); };
+        Render();
+        return (pill, Render);
+    }
+
+    /// <summary>Segmented row of discrete named choices - the same pattern used for the
+    /// Settings window's Animation Preset picker and the Timer/Stopwatch switch,
+    /// promoted here so QuickControls' Power Plan picker doesn't re-implement it.</summary>
+    public static FrameworkElement SegmentedChoice<T>(IReadOnlyList<(T Value, string Label)> options, Func<T> getter, Action<T> setter, Windows.UI.Color activeColor)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        var pills = new List<(Border Pill, TextBlock Text, T Value)>();
+
+        void Render()
+        {
+            var current = getter();
+            foreach (var (pill, text, value) in pills)
+            {
+                bool selected = EqualityComparer<T>.Default.Equals(value, current);
+                pill.Background = Brush(selected ? activeColor : Tokens.Track);
+                text.Foreground = Brush(selected ? Tokens.TextOnAccent : Tokens.TextSecondary);
+            }
+        }
+
+        foreach (var (value, label) in options)
+        {
+            var text = new TextBlock { Text = label, FontSize = 11, FontWeight = FontWeights.Medium };
+            var pill = new Border
+            {
+                CornerRadius = new CornerRadius(10), Padding = new Thickness(10, 5, 10, 5),
+                Margin = new Thickness(0, 0, 6, 0), Cursor = System.Windows.Input.Cursors.Hand, Child = text
+            };
+            pill.MouseLeftButtonUp += (_, _) => { setter(value); Render(); };
+            pills.Add((pill, text, value));
+            row.Children.Add(pill);
+        }
+
+        Render();
+        return row;
+    }
+
+    /// <summary>A draggable numeric slider on a Canvas - the same recipe as the media
+    /// scrub bar, the Settings window's sliders, and the Timer progress bar, promoted
+    /// here so QuickControls' brightness/volume sliders don't re-implement it a third
+    /// time.</summary>
+    public static FrameworkElement NumericSlider(double width, double min, double max, Func<double> getter, Action<double> setter, Windows.UI.Color fillColor, Func<double, string>? format = null)
+    {
+        const double height = 16;
+        var canvas = new Canvas { Width = width, Height = height, Background = System.Windows.Media.Brushes.Transparent };
+        var track = new Rectangle { Width = width, Height = 4, Fill = Brush(Tokens.Track), RadiusX = 2, RadiusY = 2 };
+        var fill = new Rectangle { Height = 4, Fill = Brush(fillColor), RadiusX = 2, RadiusY = 2 };
+        var thumb = new Ellipse { Width = 12, Height = 12, Fill = Brush(fillColor) };
+        Canvas.SetTop(track, 6);
+        Canvas.SetTop(fill, 6);
+        Canvas.SetTop(thumb, 2);
+        canvas.Children.Add(track);
+        canvas.Children.Add(fill);
+        canvas.Children.Add(thumb);
+
+        TextBlock? readout = format is null ? null : new TextBlock
+        {
+            FontSize = 11, FontFamily = new FontFamily("Consolas"), Foreground = Brush(fillColor),
+            Width = 40, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center
+        };
+
+        void Render()
+        {
+            double ratio = max > min ? Math.Clamp((getter() - min) / (max - min), 0, 1) : 0;
+            fill.Width = width * ratio;
+            Canvas.SetLeft(thumb, Math.Clamp(width * ratio - thumb.Width / 2, 0, width - thumb.Width));
+            if (readout is not null && format is not null) readout.Text = format(getter());
+        }
+
+        bool dragging = false;
+        void ApplyFromPointer(Point p)
+        {
+            double ratio = Math.Clamp(p.X / width, 0, 1);
+            setter(min + ratio * (max - min));
+            Render();
+        }
+
+        canvas.MouseLeftButtonDown += (_, e) => { dragging = true; canvas.CaptureMouse(); ApplyFromPointer(e.GetPosition(canvas)); };
+        canvas.MouseMove += (_, e) => { if (dragging) ApplyFromPointer(e.GetPosition(canvas)); };
+        canvas.MouseLeftButtonUp += (_, _) => { dragging = false; canvas.ReleaseMouseCapture(); };
+
+        Render();
+
+        if (readout is null) return canvas;
+
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        row.Children.Add(canvas);
+        row.Children.Add(new Border { Width = 10 });
+        row.Children.Add(readout);
+        return row;
+    }
 }
