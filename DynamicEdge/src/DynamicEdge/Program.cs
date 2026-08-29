@@ -1,8 +1,10 @@
 using System.Windows;
+using DynamicEdge.Battery;
 using DynamicEdge.Clipboard;
 using DynamicEdge.Interop;
 using DynamicEdge.Island;
 using DynamicEdge.Media;
+using DynamicEdge.QuickLaunch;
 using DynamicEdge.Settings;
 using DynamicEdge.Timing;
 using DynamicEdge.Tray;
@@ -102,6 +104,14 @@ internal static class Program
 
         var clipboardWindow = new ClipboardContentWindow(island, clipboardHistory);
         new System.Windows.Interop.WindowInteropHelper(clipboardWindow).EnsureHandle();
+
+        var quickLaunch = new QuickLaunchService();
+        quickLaunch.Load();
+        var quickLaunchWindow = new QuickLaunchContentWindow(island, quickLaunch);
+        new System.Windows.Interop.WindowInteropHelper(quickLaunchWindow).EnsureHandle();
+
+        var batteryWindow = new BatteryContentWindow(island);
+        new System.Windows.Interop.WindowInteropHelper(batteryWindow).EnsureHandle();
 
         return app.Run();
     }

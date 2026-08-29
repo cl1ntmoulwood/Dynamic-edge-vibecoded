@@ -98,6 +98,7 @@ internal sealed class TimerContentWindow : Window
         // its own real enter/leave here.
         MouseEnter += (_, _) => _island.NotifyExternalMouseEnter();
         MouseLeave += (_, _) => _island.NotifyExternalMouseLeave();
+        MouseWheel += (_, e) => { if (e.Delta < 0) _island.NextWidget(); else _island.PreviousWidget(); };
 
         _engine.TimerCompleted += OnTimerCompleted;
 

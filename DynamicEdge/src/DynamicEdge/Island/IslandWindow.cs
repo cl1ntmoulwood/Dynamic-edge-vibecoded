@@ -22,7 +22,9 @@ internal enum IslandWidget
 {
     Media,
     Timer,
-    Clipboard
+    Clipboard,
+    QuickLaunch,
+    Battery
 }
 
 /// <summary>
@@ -505,6 +507,8 @@ internal sealed class IslandWindow : IDisposable
     {
         IslandWidget.Timer => (Tokens.TimerWidth, Tokens.TimerHeight),
         IslandWidget.Clipboard => (Tokens.ClipboardWidth, Tokens.ClipboardHeight),
+        IslandWidget.QuickLaunch => (Tokens.QuickLaunchWidth, Tokens.QuickLaunchHeight),
+        IslandWidget.Battery => (Tokens.BatteryWidth, Tokens.BatteryHeight),
         _ => (Tokens.MediaWidth, Tokens.MediaHeight)
     };
 
@@ -519,7 +523,8 @@ internal sealed class IslandWindow : IDisposable
 
     /// <summary>Paging order for the left/right chevrons. Append new widgets here as
     /// they're built (Clipboard shelf is next) rather than in each content window.</summary>
-    private static readonly IslandWidget[] WidgetOrder = { IslandWidget.Media, IslandWidget.Timer, IslandWidget.Clipboard };
+    private static readonly IslandWidget[] WidgetOrder =
+        { IslandWidget.Media, IslandWidget.Timer, IslandWidget.Clipboard, IslandWidget.QuickLaunch, IslandWidget.Battery };
 
     public void NextWidget() => SetWidget(WidgetOrder[(Array.IndexOf(WidgetOrder, _widget) + 1) % WidgetOrder.Length]);
     public void PreviousWidget() => SetWidget(WidgetOrder[(Array.IndexOf(WidgetOrder, _widget) - 1 + WidgetOrder.Length) % WidgetOrder.Length]);
@@ -758,6 +763,18 @@ internal sealed class IslandWindow : IDisposable
                 _mouseTracking = false;
                 OnMouseLeave();
                 return IntPtr.Zero;
+
+            case Win32.WM_MOUSEWHEEL:
+            {
+                // Only reachable while Peeking (before a content window covers the
+                // island) - see MediaContentWindow/TimerContentWindow/etc. for the
+                // equivalent forward once a widget is actually Expanded and its own
+                // window sits on top and receives the real wheel messages instead.
+                int delta = unchecked((short)((long)wParam >> 16));
+                if (delta < 0) NextWidget();
+                else if (delta > 0) PreviousWidget();
+                return IntPtr.Zero;
+            }
 
             case Win32.WM_LBUTTONDOWN:
                 // Only reachable during Peeking: once a widget is Expanded/Pinned, its

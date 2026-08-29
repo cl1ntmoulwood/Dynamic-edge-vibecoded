@@ -6,7 +6,17 @@ using WpfClipboard = System.Windows.Clipboard;
 
 namespace DynamicEdge.Clipboard;
 
-internal enum ClipboardEntryKind { Text, Image }
+/// <summary>Storage kind - what was actually captured. Deliberately does NOT include a
+/// separate Url value: a URL is just Text whose content happens to parse as an absolute
+/// http/https/ftp URI, computed on demand via <see cref="ClipboardEntry.IsUrl"/> rather
+/// than decided once at capture time - the same string should filter as a URL whether it
+/// arrived a minute ago or a week ago, with no separate classification to keep in sync.</summary>
+internal enum ClipboardEntryKind { Text, Image, File }
+
+/// <summary>The shelf's filter chips (All/Text/Images/URLs/Pinned) - a view-level
+/// concept distinct from ClipboardEntryKind, since "URLs" and "Pinned" both cut across
+/// the underlying storage kind rather than naming one.</summary>
+internal enum ClipboardFilter { All, Text, Images, Urls, Pinned }
 
 internal sealed class ClipboardEntry
 {
@@ -19,11 +29,41 @@ internal sealed class ClipboardEntry
     /// a separate blob store for this app's scale.</summary>
     public string? ImagePngBase64 { get; set; }
 
+    /// <summary>Absolute paths from a Kind.File capture (DataFormats.FileDrop) - a
+    /// single copy can carry multiple files (multi-select copy in Explorer).</summary>
+    public List<string>? FilePaths { get; set; }
+
     public DateTimeOffset Timestamp { get; set; }
     public bool Pinned { get; set; }
 
     [JsonIgnore]
     public BitmapImage? ImagePreview { get; set; }
+
+    [JsonIgnore]
+    public bool IsUrl =>
+        Kind == ClipboardEntryKind.Text && Text is not null &&
+        Uri.TryCreate(Text.Trim(), UriKind.Absolute, out var uri) &&
+        (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeFtp);
+
+    public bool MatchesFilter(ClipboardFilter filter) => filter switch
+    {
+        ClipboardFilter.All => true,
+        ClipboardFilter.Text => Kind == ClipboardEntryKind.Text && !IsUrl,
+        ClipboardFilter.Images => Kind == ClipboardEntryKind.Image,
+        ClipboardFilter.Urls => IsUrl,
+        ClipboardFilter.Pinned => Pinned,
+        _ => true
+    };
+
+    public bool MatchesSearch(string query)
+    {
+        if (string.IsNullOrWhiteSpace(query)) return true;
+        if (Text?.Contains(query, StringComparison.OrdinalIgnoreCase) == true) return true;
+        if (FilePaths is not null)
+            foreach (var p in FilePaths)
+                if (p.Contains(query, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
 }
 
 /// <summary>
@@ -59,7 +99,7 @@ internal sealed class ClipboardHistoryService
     /// number of echo notifications within the window are recognized for as long as the
     /// signature matches, rather than only the first one.
     /// </summary>
-    private (ClipboardEntryKind Kind, string? Text, string? ImageBase64)? _lastRestoredSignature;
+    private (ClipboardEntryKind Kind, string? Text, string? ImageBase64, string? Files)? _lastRestoredSignature;
     private DateTime _lastRestoredAtUtc;
     private static readonly TimeSpan RestoreEchoWindow = TimeSpan.FromSeconds(1.5);
 
@@ -120,7 +160,15 @@ internal sealed class ClipboardHistoryService
 
         ClipboardEntry? entry = null;
 
-        if (data.GetDataPresent(System.Windows.DataFormats.Text))
+        // Checked before plain text: Explorer puts BOTH a CF_HDROP and a text
+        // representation of the path(s) on the clipboard for a file copy, and the file
+        // capture is the more useful/specific one of the two.
+        if (data.GetDataPresent(System.Windows.DataFormats.FileDrop))
+        {
+            if (data.GetData(System.Windows.DataFormats.FileDrop) is string[] paths && paths.Length > 0)
+                entry = new ClipboardEntry { Kind = ClipboardEntryKind.File, FilePaths = paths.ToList(), Timestamp = DateTimeOffset.Now };
+        }
+        else if (data.GetDataPresent(System.Windows.DataFormats.Text))
         {
             string text = (string)data.GetData(System.Windows.DataFormats.Text)!;
             if (!string.IsNullOrWhiteSpace(text))
@@ -143,17 +191,20 @@ internal sealed class ClipboardHistoryService
 
         if (entry is null) return;
 
+        string? filesKey = entry.FilePaths is null ? null : string.Join('\n', entry.FilePaths);
+
         // Echo check: is this notification just our own Restore() bouncing back, possibly
         // for the second/third time via SetText's internal retry? Checked by content,
         // not a consumed flag - see the field's remarks for why that distinction matters.
-        var signature = (entry.Kind, entry.Text, entry.ImagePngBase64);
+        var signature = (entry.Kind, entry.Text, entry.ImagePngBase64, filesKey);
         if (_lastRestoredSignature == signature && DateTime.UtcNow - _lastRestoredAtUtc < RestoreEchoWindow)
             return;
 
         // De-dupe consecutive identical copies (common: pressing Ctrl+C twice) instead of
         // stacking the shelf with repeats.
         if (_entries.Count > 0 && _entries[0].Kind == entry.Kind &&
-            _entries[0].Text == entry.Text && _entries[0].ImagePngBase64 == entry.ImagePngBase64)
+            _entries[0].Text == entry.Text && _entries[0].ImagePngBase64 == entry.ImagePngBase64 &&
+            string.Join('\n', _entries[0].FilePaths ?? new()) == (filesKey ?? ""))
             return;
 
         _entries.Insert(0, entry);
@@ -201,7 +252,8 @@ internal sealed class ClipboardHistoryService
     /// <summary>Click-to-restore: pushes an entry back onto the system clipboard.</summary>
     public void Restore(ClipboardEntry entry)
     {
-        _lastRestoredSignature = (entry.Kind, entry.Text, entry.ImagePngBase64);
+        _lastRestoredSignature = (entry.Kind, entry.Text, entry.ImagePngBase64,
+            entry.FilePaths is null ? null : string.Join('\n', entry.FilePaths));
         _lastRestoredAtUtc = DateTime.UtcNow;
         try
         {
@@ -209,6 +261,12 @@ internal sealed class ClipboardHistoryService
                 WpfClipboard.SetText(entry.Text);
             else if (entry.Kind == ClipboardEntryKind.Image && entry.ImagePreview is not null)
                 WpfClipboard.SetImage(entry.ImagePreview);
+            else if (entry.Kind == ClipboardEntryKind.File && entry.FilePaths is { Count: > 0 })
+            {
+                var collection = new System.Collections.Specialized.StringCollection();
+                collection.AddRange(entry.FilePaths.ToArray());
+                WpfClipboard.SetFileDropList(collection);
+            }
         }
         catch (System.Runtime.InteropServices.COMException)
         {

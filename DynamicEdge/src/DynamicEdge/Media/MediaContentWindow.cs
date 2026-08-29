@@ -51,9 +51,18 @@ internal sealed class MediaContentWindow : Window
     private readonly Button _btnPrev = IconButton("", 30, Tokens.SurfaceRaised, Tokens.TextPrimary);
     private readonly Button _btnPlayPause = IconButton("", 40, Tokens.AccentMint, Tokens.TextOnAccent);
     private readonly Button _btnNext = IconButton("", 30, Tokens.SurfaceRaised, Tokens.TextPrimary);
-    private readonly Button _btnStop = IconButton("", 26, Tokens.SurfaceRaised, Tokens.TextPrimary);
+    private readonly Button _btnStop = IconButton("", 26, Tokens.SurfaceDanger, Tokens.AccentDanger);
     private readonly Button _btnPin = IconButton("", 26, Tokens.SurfaceRaised, Tokens.TextSecondary);
     private readonly Button _btnSettings = IconButton("", 26, Tokens.SurfaceRaised, Tokens.TextSecondary);
+    private readonly Button _btnVolume = IconButton("", 26, Tokens.SurfaceRaised, Tokens.TextSecondary);
+    private readonly SystemVolumeControl _volume = new();
+
+    // Decorative "now playing" indicator, not real audio-reactive data - GSMTC
+    // exposes no waveform/spectrum, so these are a small looping height animation
+    // shown only while Playing, matching the reference's equalizer-bar visual
+    // without claiming to reflect the actual audio.
+    private readonly Rectangle[] _waveformBars = new Rectangle[5];
+    private readonly StackPanel _waveformHost = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _chevronLeft = ChevronButton("◂");
     private readonly Button _chevronRight = ChevronButton("▸");
 
@@ -112,6 +121,22 @@ internal sealed class MediaContentWindow : Window
         _btnPin.Click += (_, _) => _island.TogglePin();
         _btnSettings.Click += (_, _) => _openSettings();
 
+        _btnVolume.Click += (_, _) => { _volume.ToggleMute(); RenderVolumeGlyph(); };
+        _btnVolume.MouseWheel += (_, e) =>
+        {
+            // Handled here, not left to bubble: the window-level MouseWheel handler
+            // (see the constructor) pages between widgets, which must NOT also fire
+            // while the user is scrolling to adjust volume over this specific button.
+            e.Handled = true;
+            if (!_volume.IsAvailable) return;
+            float step = e.Delta > 0 ? 0.05f : -0.05f;
+            _volume.SetVolumeScalar(_volume.GetVolumeScalar() + step);
+            if (_volume.GetMute() && step > 0) _volume.SetMute(false);
+            RenderVolumeGlyph();
+        };
+        RenderVolumeGlyph();
+        BuildWaveformBars();
+
         _scrubCanvas.MouseLeftButtonDown += ScrubDown;
         _scrubCanvas.MouseMove += ScrubDrag;
         _scrubCanvas.MouseLeftButtonUp += ScrubUp;
@@ -124,6 +149,10 @@ internal sealed class MediaContentWindow : Window
         // IslandWindow.NotifyExternalMouseEnter/Leave for why this hookup exists at all.
         MouseEnter += (_, _) => _island.NotifyExternalMouseEnter();
         MouseLeave += (_, _) => _island.NotifyExternalMouseLeave();
+
+        // Scroll (mouse wheel or 2-finger touchpad swipe, which Windows already
+        // reports as WM_MOUSEWHEEL) pages between widgets, matching the chevrons.
+        MouseWheel += (_, e) => { if (e.Delta < 0) _island.NextWidget(); else _island.PreviousWidget(); };
     }
 
     // ------------------------------------------------------------------ layout
@@ -155,6 +184,7 @@ internal sealed class MediaContentWindow : Window
         var mainRow = new Grid();
         mainRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });   // art
         mainRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }); // title/artist
+        mainRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });   // waveform
         mainRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });   // chip + sessions
         mainRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });   // transport
 
@@ -189,16 +219,18 @@ internal sealed class MediaContentWindow : Window
         _sessionButtons.Margin = new Thickness(6, 0, 0, 0);
         chipStack.Children.Add(_sourceChip);
         chipStack.Children.Add(_sessionButtons);
-        Grid.SetColumn(chipStack, 2);
+        Grid.SetColumn(chipStack, 3);
         mainRow.Children.Add(chipStack);
+
+        _waveformHost.Margin = new Thickness(0, 0, 12, 0);
+        Grid.SetColumn(_waveformHost, 2);
+        mainRow.Children.Add(_waveformHost);
 
         var transport = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             VerticalAlignment = VerticalAlignment.Center
         };
-        transport.Children.Add(_btnPin);
-        transport.Children.Add(Spacer());
         transport.Children.Add(_btnPrev);
         transport.Children.Add(Spacer());
         transport.Children.Add(_btnPlayPause);
@@ -207,8 +239,12 @@ internal sealed class MediaContentWindow : Window
         transport.Children.Add(Spacer());
         transport.Children.Add(_btnStop);
         transport.Children.Add(Spacer());
+        transport.Children.Add(_btnVolume);
+        transport.Children.Add(Spacer());
+        transport.Children.Add(_btnPin);
+        transport.Children.Add(Spacer());
         transport.Children.Add(_btnSettings);
-        Grid.SetColumn(transport, 3);
+        Grid.SetColumn(transport, 4);
         mainRow.Children.Add(transport);
 
         Grid.SetRow(mainRow, 0);
@@ -336,6 +372,7 @@ internal sealed class MediaContentWindow : Window
             _elapsedText.Text = "";
             _remainingText.Text = "";
             _island.SetMediaActive(false);
+            SetWaveformActive(false);
             return;
         }
 
@@ -349,6 +386,7 @@ internal sealed class MediaContentWindow : Window
         _btnNext.IsEnabled = snap.CanSkipNext;
 
         _island.SetMediaActive(snap.PlaybackStatus == GsmtcStatus.Playing);
+        SetWaveformActive(snap.PlaybackStatus == GsmtcStatus.Playing);
 
         _canSeek = snap.CanSeek;
         _scrubFill.Fill = Brush(_canSeek ? Tokens.AccentPurple : Tokens.Track);
@@ -363,6 +401,47 @@ internal sealed class MediaContentWindow : Window
         RenderSessionButtons();
         await LoadThumbnailAsync(snap.Thumbnail);
         RenderScrubStatic();
+    }
+
+    private void RenderVolumeGlyph()
+    {
+        if (!_volume.IsAvailable) { _btnVolume.IsEnabled = false; return; }
+        bool muted = _volume.GetMute();
+        ((TextBlock)_btnVolume.Content).Text = muted ? "\ue74f" : "\ue767";
+    }
+
+    private void BuildWaveformBars()
+    {
+        for (int i = 0; i < _waveformBars.Length; i++)
+        {
+            var bar = new Rectangle
+            {
+                Width = 3, Height = 6, Fill = Brush(Tokens.AccentMint), RadiusX = 1, RadiusY = 1,
+                Margin = new Thickness(1, 0, 1, 0), VerticalAlignment = VerticalAlignment.Bottom
+            };
+            _waveformBars[i] = bar;
+            _waveformHost.Children.Add(bar);
+        }
+        _waveformHost.Visibility = Visibility.Collapsed;
+    }
+
+    private void SetWaveformActive(bool active)
+    {
+        _waveformHost.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var bar in _waveformBars)
+        {
+            bar.BeginAnimation(FrameworkElement.HeightProperty, null);
+            if (!active) { bar.Height = 6; continue; }
+
+            var anim = new System.Windows.Media.Animation.DoubleAnimation
+            {
+                From = 4, To = 4 + Random.Shared.Next(8, 16),
+                Duration = TimeSpan.FromMilliseconds(Random.Shared.Next(280, 520)),
+                AutoReverse = true, RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever,
+                EasingFunction = new System.Windows.Media.Animation.SineEase()
+            };
+            bar.BeginAnimation(FrameworkElement.HeightProperty, anim);
+        }
     }
 
     private void RenderSessionButtons()

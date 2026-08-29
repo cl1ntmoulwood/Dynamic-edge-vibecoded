@@ -67,6 +67,11 @@ internal static class Tokens
     /// with the rose/mint/purple already in use.</summary>
     public static readonly Color AccentDanger = Color.FromArgb(255, 0xFF, 0x6B, 0x5E);
 
+    /// <summary>Dark red-tinted button surface for Stop - the GIF shows Stop as a
+    /// visually distinct maroon-tinted circle rather than the same neutral gray as
+    /// Prev/Next, matching AccentDanger's hue at low intensity against Surface.</summary>
+    public static readonly Color SurfaceDanger = Color.FromArgb(255, 0x2E, 0x16, 0x15);
+
     // ---- Island geometry -----------------------------------------------------
     // Fitted from the bottom-left corner arc of the timer card in _3: the leftmost dark
     // pixel per row matches a circular arc of radius ~34px to within a pixel
@@ -109,6 +114,15 @@ internal static class Tokens
     /// </summary>
     public const float ClipboardWidth = 400f;
     public const float ClipboardHeight = 320f;
+
+    /// <summary>Quick-launch slots and Battery telemetry, added from the reference
+    /// app's own feature description rather than any screenshot - sized to match the
+    /// established "wide card" aspect ratio of Timer/Media rather than guessed
+    /// independently.</summary>
+    public const float QuickLaunchWidth = 500f;
+    public const float QuickLaunchHeight = 160f;
+    public const float BatteryWidth = 450f;
+    public const float BatteryHeight = 140f;
 
     // ---- Idle strip ----------------------------------------------------------
     /// <summary>Default hairline thickness. Exposed as a slider (reference default is 5px).</summary>

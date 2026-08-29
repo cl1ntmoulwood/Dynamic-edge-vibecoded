@@ -36,6 +36,7 @@ internal static class Win32
     public const uint WM_MOUSEMOVE = 0x0200;
     public const uint WM_LBUTTONDOWN = 0x0201;
     public const uint WM_LBUTTONUP = 0x0202;
+    public const uint WM_MOUSEWHEEL = 0x020A;
     public const uint WM_MOUSELEAVE = 0x02A3;
     public const uint WM_DPICHANGED = 0x02E0;
     public const uint WM_DISPLAYCHANGE = 0x007E;
@@ -294,6 +295,22 @@ internal static class Win32
 
     [DllImport("shell32.dll", ExactSpelling = true)]
     public static extern int SHQueryUserNotificationState(out QUERY_USER_NOTIFICATION_STATE pquns);
+
+    // ---- Battery / power status -------------------------------------------------
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SYSTEM_POWER_STATUS
+    {
+        public byte ACLineStatus;      // 0 = offline (on battery), 1 = online (AC), 255 = unknown
+        public byte BatteryFlag;       // bit 8 (0x08) = charging; 128 = no battery present; 255 = unknown
+        public byte BatteryLifePercent; // 0-100, 255 = unknown
+        public byte Reserved1;
+        public int BatteryLifeTime;    // seconds remaining, -1 if unknown
+        public int BatteryFullLifeTime;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS lpSystemPowerStatus);
 
     // ---- lParam helpers ------------------------------------------------------
     public static int GetXLParam(IntPtr lParam) => unchecked((short)(long)lParam);
