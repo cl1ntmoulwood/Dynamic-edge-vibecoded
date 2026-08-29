@@ -29,6 +29,15 @@ internal static class Tokens
     /// along the card's border without being a visible "outline".</summary>
     public static readonly Color RimLightBase = Color.FromArgb(28, 0xFF, 0xFF, 0xFF);
 
+    // ---- Settings window -------------------------------------------------------
+    // A separate, ordinary titled WPF window rather than the borderless island overlay,
+    // so it gets its own slightly lighter dark palette rather than reusing the island's
+    // near-black Surface - distinguishing "the floating HUD" from "a normal settings
+    // dialog" the way the reference screenshots do.
+    public static readonly Color SettingsBg = Color.FromArgb(255, 0x1A, 0x1A, 0x1A);
+    public static readonly Color SettingsCard = Color.FromArgb(255, 0x20, 0x20, 0x20);
+    public static readonly Color SettingsSidebar = Color.FromArgb(255, 0x16, 0x16, 0x16);
+
     // ---- Text ----------------------------------------------------------------
     public static readonly Color TextPrimary = Color.FromArgb(255, 0xF2, 0xF3, 0xF5);
     public static readonly Color TextSecondary = Color.FromArgb(255, 0x8E, 0x8E, 0x93);

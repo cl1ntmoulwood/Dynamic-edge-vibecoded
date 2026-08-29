@@ -26,6 +26,7 @@ internal sealed class MediaContentWindow : Window
 {
     private readonly MediaSessionService _media;
     private readonly IslandWindow _island;
+    private readonly Action _openSettings;
     private readonly DispatcherTimer _tick;
 
     private readonly Image _art = new() { Width = 36, Height = 36, Stretch = Stretch.UniformToFill };
@@ -52,6 +53,7 @@ internal sealed class MediaContentWindow : Window
     private readonly Button _btnNext = IconButton("", 30, Tokens.SurfaceRaised, Tokens.TextPrimary);
     private readonly Button _btnStop = IconButton("", 26, Tokens.SurfaceRaised, Tokens.TextPrimary);
     private readonly Button _btnPin = IconButton("", 26, Tokens.SurfaceRaised, Tokens.TextSecondary);
+    private readonly Button _btnSettings = IconButton("", 26, Tokens.SurfaceRaised, Tokens.TextSecondary);
     private readonly Button _chevronLeft = ChevronButton("◂");
     private readonly Button _chevronRight = ChevronButton("▸");
 
@@ -75,10 +77,11 @@ internal sealed class MediaContentWindow : Window
     private bool _canSeek;
     private bool _isDraggingScrub;
 
-    public MediaContentWindow(MediaSessionService media, IslandWindow island)
+    public MediaContentWindow(MediaSessionService media, IslandWindow island, Action openSettings)
     {
         _media = media;
         _island = island;
+        _openSettings = openSettings;
 
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
@@ -106,6 +109,8 @@ internal sealed class MediaContentWindow : Window
         _btnNext.Click += async (_, _) => await _media.SkipNextAsync();
         _btnStop.Click += async (_, _) => await _media.StopAsync();
         _btnPlayPause.Click += async (_, _) => await _media.TogglePlayPauseAsync();
+        _btnPin.Click += (_, _) => _island.TogglePin();
+        _btnSettings.Click += (_, _) => _openSettings();
 
         _scrubCanvas.MouseLeftButtonDown += ScrubDown;
         _scrubCanvas.MouseMove += ScrubDrag;
@@ -201,6 +206,8 @@ internal sealed class MediaContentWindow : Window
         transport.Children.Add(_btnNext);
         transport.Children.Add(Spacer());
         transport.Children.Add(_btnStop);
+        transport.Children.Add(Spacer());
+        transport.Children.Add(_btnSettings);
         Grid.SetColumn(transport, 3);
         mainRow.Children.Add(transport);
 
@@ -269,6 +276,9 @@ internal sealed class MediaContentWindow : Window
         Top = y;
         Width = w / _island.DpiScale;   // WPF Width/Height are DIPs; see class remarks in IslandWindow
         Height = h / _island.DpiScale;
+
+        _btnPin.Background = Brush(_island.IsPinned ? Tokens.AccentPurple : Tokens.SurfaceRaised);
+        ((TextBlock)_btnPin.Content).Foreground = Brush(_island.IsPinned ? Tokens.TextOnAccent : Tokens.TextSecondary);
 
         Visibility = Visibility.Visible;
         _tick.Start();
