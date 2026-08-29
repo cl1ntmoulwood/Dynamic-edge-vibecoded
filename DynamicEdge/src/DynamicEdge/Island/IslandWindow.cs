@@ -519,8 +519,45 @@ internal sealed class IslandWindow : IDisposable
         if (_widget == widget) return;
         _widget = widget;
         EnsureWindowWidthFor(widget);
+
         if (_state is IslandState.Expanded or IslandState.Pinned)
+        {
             ApplyState(_state, ActivePreset);
+            ReconcileCursorAfterResize();
+        }
+    }
+
+    /// <summary>
+    /// Switching to a narrower widget (e.g. Media's 1013px card to Battery's 450px one)
+    /// can leave a stationary cursor outside the newly-resized card's bounds - the card
+    /// shrank out from under it. Left alone, whichever content window used to be under
+    /// the cursor reports a real MouseLeave for its old, wider bounds, which arms the
+    /// normal retract-grace timer and the island collapses immediately after a switch
+    /// the user just deliberately triggered (via chevron click or scroll) - caught by
+    /// exercising exactly this: paging from a wide widget to a narrower one with the
+    /// cursor sitting still near the old card's edge.
+    ///
+    /// The fix is not to unconditionally cancel the retract (that would leave the
+    /// island stuck open forever if the cursor genuinely is outside and never moves
+    /// again - no future real MouseLeave would fire for bounds the cursor was never
+    /// inside). Instead: check the cursor against the NEW target silhouette right now.
+    /// Inside -> cancel any pending retract, matching NotifyExternalMouseEnter. Outside
+    /// -> arm a FRESH full grace window rather than trust whatever partially-elapsed
+    /// (or already-fired) timer state existed before the resize.
+    /// </summary>
+    private void ReconcileCursorAfterResize()
+    {
+        if (!Win32.GetCursorPos(out var p)) return;
+
+        var local = p;
+        Win32.ScreenToClient(_hwnd, ref local);
+
+        Win32.KillTimer(_hwnd, TimerGrace);
+
+        if (HitTest(local.X, local.Y)) return;
+
+        if (_state != IslandState.Pinned)
+            Win32.SetTimer(_hwnd, TimerGrace, (uint)RetractGraceMs, IntPtr.Zero);
     }
 
     /// <summary>Paging order for the left/right chevrons. Append new widgets here as
